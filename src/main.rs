@@ -22,7 +22,7 @@ use config::Config;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("settings") {
-        settings::run();
+        settings::run(args.get(1).map(String::as_str));
         return;
     }
     if !args.is_empty() {
