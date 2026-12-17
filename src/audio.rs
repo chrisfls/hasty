@@ -23,6 +23,7 @@ pub struct Mic {
     armed: Arc<AtomicBool>,
     rate: u32,
     pub device: String,
+    pub channel: u16,
 }
 
 /// Input device names, for the settings panel.
@@ -33,20 +34,70 @@ pub fn input_devices() -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn open(device_name: &str) -> Result<Mic, String> {
+/// Output device names, for the cue device picker.
+pub fn output_devices() -> Vec<String> {
+    cpal::default_host()
+        .output_devices()
+        .map(|it| it.filter_map(|d| d.name().ok()).collect())
+        .unwrap_or_default()
+}
+
+/// How many channels `device_name` records ("" = default device).
+pub fn input_channels(device_name: &str) -> u16 {
+    find_input(device_name).and_then(|d| d.default_input_config().ok()).map(|c| c.channels()).unwrap_or(1)
+}
+
+fn find_input(device_name: &str) -> Option<cpal::Device> {
     let host = cpal::default_host();
-    let device = if device_name.is_empty() {
-        host.default_input_device()
-    } else {
-        host.input_devices()
-            .ok()
-            .and_then(|mut it| it.find(|d| d.name().map(|n| n.contains(device_name)).unwrap_or(false)))
-            .or_else(|| host.default_input_device())
+    if device_name.is_empty() {
+        return host.default_input_device();
     }
-    .ok_or("no microphone")?;
+    host.input_devices()
+        .ok()
+        .and_then(|mut it| it.find(|d| d.name().map(|n| n.contains(device_name)).unwrap_or(false)))
+        .or_else(|| host.default_input_device())
+}
+
+/// True while a MacBook's lid is closed (Handy's clamshell check).
+pub fn is_clamshell() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("ioreg")
+            .args(["-r", "-k", "AppleClamshellState", "-d", "4"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains("\"AppleClamshellState\" = Yes"))
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// The microphone to use now: the clamshell one while the lid is closed.
+pub fn wanted_device(a: &crate::config::Audio) -> String {
+    if !a.clamshell_microphone.is_empty() && is_clamshell() {
+        a.clamshell_microphone.clone()
+    } else {
+        a.microphone.clone()
+    }
+}
+
+/// Opens `device_name`; `channel` 0 averages every channel, n records
+/// channel n only.
+pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
+    let device = find_input(device_name).ok_or("no microphone")?;
     let config = device.default_input_config().map_err(|e| e.to_string())?;
     let rate = config.sample_rate().0;
     let channels = config.channels() as usize;
+    let only = match channel as usize {
+        0 => None,
+        n if n <= channels => Some(n - 1),
+        n => {
+            crate::log!("microphone has {channels} channels, not {n}; averaging them");
+            None
+        }
+    };
     let buf = Arc::new(Mutex::new(Vec::<f32>::with_capacity(rate as usize * 30)));
     let armed = Arc::new(AtomicBool::new(false));
 
@@ -71,14 +122,14 @@ pub fn open(device_name: &str) -> Result<Mic, String> {
     let stream = match config.sample_format() {
         cpal::SampleFormat::F32 => device.build_input_stream(
             &cfg,
-            move |d: &[f32], _: &_| push(&mut d.chunks(channels).map(|f| f.iter().sum::<f32>() / channels as f32)),
+            move |d: &[f32], _: &_| push(&mut d.chunks(channels).map(|f| mix(f, only, |s| s))),
             err,
             None,
         ),
         cpal::SampleFormat::I16 => device.build_input_stream(
             &cfg,
             move |d: &[i16], _: &_| {
-                push(&mut d.chunks(channels).map(|f| f.iter().map(|&s| s as f32 / 32768.0).sum::<f32>() / channels as f32))
+                push(&mut d.chunks(channels).map(|f| mix(f, only, |s| s as f32 / 32768.0)))
             },
             err,
             None,
@@ -87,13 +138,31 @@ pub fn open(device_name: &str) -> Result<Mic, String> {
     }
     .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
-    Ok(Mic { _stream: stream, buf, armed, rate, device: device_name.to_string() })
+    Ok(Mic { _stream: stream, buf, armed, rate, device: device_name.to_string(), channel })
+}
+
+fn mix<T: Copy>(frame: &[T], only: Option<usize>, f: impl Fn(T) -> f32) -> f32 {
+    match only {
+        Some(i) => frame.get(i).map(|s| f(*s)).unwrap_or(0.0),
+        None => frame.iter().map(|s| f(*s)).sum::<f32>() / frame.len() as f32,
+    }
 }
 
 impl Mic {
     pub fn arm(&self) {
         self.buf.lock().unwrap().clear();
         self.armed.store(true, Ordering::Relaxed);
+    }
+
+    /// 16 kHz samples `from..` of the take so far, and the new position.
+    /// Leaves out the newest few input samples, whose filter window is not
+    /// complete yet, unless `last`. For live decoding while recording.
+    pub fn since(&self, from: usize, last: bool) -> (Vec<f32>, usize) {
+        let b = self.buf.lock().unwrap();
+        let ratio = SAMPLE_RATE as f64 / self.rate as f64;
+        let usable = if last { b.len() } else { b.len().saturating_sub(MARGIN) };
+        let to = ((usable as f64 * ratio) as usize).max(from);
+        (resample_span(&b, self.rate as usize, SAMPLE_RATE, from, to), to)
     }
 
     /// Stops collecting and returns 16 kHz mono PCM.
@@ -105,18 +174,30 @@ impl Mic {
     }
 }
 
+/// Input samples a filter window reaches on each side, at most.
+const MARGIN: usize = 64;
+
 /// Windowed-sinc resampler. Enough quality for speech, no dependency.
 pub fn resample(x: &[f32], from: usize, to: usize) -> Vec<f32> {
     if from == to || x.is_empty() {
         return x.to_vec();
     }
+    let n_out = (x.len() as f64 * to as f64 / from as f64) as usize;
+    resample_span(x, from, to, 0, n_out)
+}
+
+/// Output samples `g0..g1` of `resample(x, from, to)`, so a growing buffer
+/// can be resampled piece by piece with no seams.
+fn resample_span(x: &[f32], from: usize, to: usize, g0: usize, g1: usize) -> Vec<f32> {
+    if from == to {
+        return x[g0.min(x.len())..g1.min(x.len())].to_vec();
+    }
     let ratio = to as f64 / from as f64;
     let cutoff = ratio.min(1.0) * 0.95;
     let half = 16i64; // taps on each side, in input samples scaled by cutoff
     let width = (half as f64 / cutoff).ceil() as i64;
-    let n_out = (x.len() as f64 * ratio) as usize;
-    let mut out = Vec::with_capacity(n_out);
-    for i in 0..n_out {
+    let mut out = Vec::with_capacity(g1.saturating_sub(g0));
+    for i in g0..g1 {
         let center = i as f64 / ratio;
         let c = center.floor() as i64;
         let (mut acc, mut norm) = (0.0f64, 0.0f64);
@@ -149,4 +230,18 @@ pub fn read_wav(path: &str) -> Result<Vec<f32>, String> {
     };
     let mono: Vec<f32> = raw.chunks(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect();
     Ok(resample(&mono, spec.sample_rate as usize, SAMPLE_RATE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pieces_match_whole() {
+        let x: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin()).collect();
+        let whole = resample(&x, 48_000, 16_000);
+        let mut joined = resample_span(&x, 48_000, 16_000, 0, 700);
+        joined.extend(resample_span(&x, 48_000, 16_000, 700, whole.len()));
+        assert_eq!(whole, joined);
+    }
 }

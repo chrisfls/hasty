@@ -1,5 +1,8 @@
 //! Start/stop cues. Themes are embedded WAVs; volume scales the 16-bit
-//! samples in memory, so no audio output stream is ever opened.
+//! samples in memory. On Windows with the default output device the cue
+//! goes through PlaySound, so no audio stream is opened; a chosen output
+//! device (feedback.output_device), or another OS, plays it through cpal on
+//! a short-lived thread.
 
 use crate::config::Feedback;
 
@@ -46,8 +49,21 @@ fn scale(d: &mut [u8], vol: f32) {
     }
 }
 
+fn play(data: Vec<u8>, device: &str) {
+    #[cfg(windows)]
+    if device.is_empty() {
+        return play_system(data);
+    }
+    let device = device.to_string();
+    std::thread::spawn(move || {
+        if let Err(e) = play_cpal(&data, &device) {
+            crate::log!("cannot play cue: {e}");
+        }
+    });
+}
+
 #[cfg(windows)]
-fn play(data: Vec<u8>) {
+fn play_system(data: Vec<u8>) {
     use windows::core::PCWSTR;
     use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
     // SND_ASYNC reads the buffer while playing, so it must outlive the call.
@@ -60,29 +76,86 @@ fn play(data: Vec<u8>) {
     }
 }
 
-#[cfg(not(windows))]
-fn play(_data: Vec<u8>) {}
+fn play_cpal(data: &[u8], device: &str) -> Result<(), String> {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    let mut r = hound::WavReader::new(std::io::Cursor::new(data)).map_err(|e| e.to_string())?;
+    let spec = r.spec();
+    let ch = spec.channels.max(1) as usize;
+    let raw: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => r.samples::<f32>().map(|s| s.unwrap_or(0.0)).collect(),
+        hound::SampleFormat::Int => {
+            let scale = (1u64 << (spec.bits_per_sample - 1)) as f32;
+            r.samples::<i32>().map(|s| s.unwrap_or(0) as f32 / scale).collect()
+        }
+    };
+    let mono: Vec<f32> = raw.chunks(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect();
+    let host = cpal::default_host();
+    let dev = if device.is_empty() {
+        host.default_output_device()
+    } else {
+        host.output_devices()
+            .ok()
+            .and_then(|mut it| it.find(|d| d.name().map(|n| n.contains(device)).unwrap_or(false)))
+            .or_else(|| host.default_output_device())
+    }
+    .ok_or("no output device")?;
+    let config = dev.default_output_config().map_err(|e| e.to_string())?;
+    let rate = config.sample_rate().0 as usize;
+    let out_ch = config.channels() as usize;
+    let pcm = std::sync::Arc::new(crate::audio::resample(&mono, spec.sample_rate as usize, rate));
+    let secs = pcm.len() as f64 / rate as f64;
+    let pos = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let cfg: cpal::StreamConfig = config.clone().into();
+    let err = |e| crate::log!("cue stream error: {e}");
+    macro_rules! build {
+        ($t:ty, $conv:expr) => {{
+            let (pcm, pos) = (pcm.clone(), pos.clone());
+            dev.build_output_stream(
+                &cfg,
+                move |out: &mut [$t], _: &_| {
+                    for frame in out.chunks_mut(out_ch) {
+                        let i = pos.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let v = pcm.get(i).copied().unwrap_or(0.0);
+                        frame.fill($conv(v));
+                    }
+                },
+                err,
+                None,
+            )
+        }};
+    }
+    let stream = match config.sample_format() {
+        cpal::SampleFormat::F32 => build!(f32, |v: f32| v),
+        cpal::SampleFormat::I16 => build!(i16, |v: f32| (v.clamp(-1.0, 1.0) * 32767.0) as i16),
+        cpal::SampleFormat::U16 => build!(u16, |v: f32| ((v.clamp(-1.0, 1.0) + 1.0) * 32767.5) as u16),
+        f => return Err(format!("unsupported output format {f:?}")),
+    }
+    .map_err(|e| e.to_string())?;
+    stream.play().map_err(|e| e.to_string())?;
+    std::thread::sleep(std::time::Duration::from_secs_f64(secs + 0.15));
+    Ok(())
+}
 
-pub fn start(f: &Feedback) {
+pub fn start(f: &Feedback, device: &str) {
     if let Some(d) = wav(f, false) {
-        play(d)
+        play(d, device)
     }
 }
 
-pub fn stop(f: &Feedback) {
+pub fn stop(f: &Feedback, device: &str) {
     if let Some(d) = wav(f, true) {
-        play(d)
+        play(d, device)
     }
 }
 
 /// Plays a cue from the settings panel.
-pub fn preview(f: &Feedback) {
-    start(f)
+pub fn preview(f: &Feedback, device: &str) {
+    start(f, device)
 }
 
 /// Plays a .wav file, such as a saved recording.
-pub fn play_file(path: &std::path::Path) {
+pub fn play_file(path: &std::path::Path, device: &str) {
     if let Ok(d) = std::fs::read(path) {
-        play(d)
+        play(d, device)
     }
 }

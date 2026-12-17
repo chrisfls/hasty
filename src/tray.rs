@@ -1,10 +1,14 @@
 //! Main thread: tray icon, keyboard hook, overlay and the message loop.
+//! The menu follows Handy's: version, copy last transcript, the model and
+//! language submenus, unload, settings, update check and quit; while a take
+//! is recording or transcribing it shows Cancel instead of the submenus.
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, SystemTime};
 
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
-use tray_icon::{Icon, TrayIconBuilder};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
@@ -12,11 +16,46 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, PostQuitMessage, PostThreadMessageW, TranslateMessage, MSG, WM_APP,
 };
 
+use crate::cli::Launch;
 use crate::config::Config;
+use crate::i18n::t;
+use crate::langdetect::{self, ModelLanguages, Status};
 use crate::worker::{self, Msg};
-use crate::{history, hotkey, log, overlay, util};
+use crate::{catalog, history, hotkey, i18n, ipc, log, overlay, update, util};
 
 const WM_CONFIG_CHANGED: u32 = WM_APP + 10;
+const WM_MENU: u32 = WM_APP + 11;
+const WM_BUSY: u32 = WM_APP + 12;
+
+static MAIN_TID: AtomicU32 = AtomicU32::new(0);
+static BUSY: AtomicBool = AtomicBool::new(false);
+/// Whether hasty has a tray icon to live in; without one, closing the
+/// settings panel quits, as in Handy.
+static HAS_TRAY: AtomicBool = AtomicBool::new(true);
+
+fn wake(msg: u32) {
+    let tid = MAIN_TID.load(Ordering::Relaxed);
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(tid, msg, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Called by the worker when a take starts or ends.
+pub fn set_busy(busy: bool) {
+    if BUSY.swap(busy, Ordering::Relaxed) != busy {
+        wake(WM_BUSY);
+    }
+}
+
+/// The settings panel closed. Runs on the main thread (from the IPC window).
+pub fn panel_closed() {
+    if !HAS_TRAY.load(Ordering::Relaxed) {
+        log!("settings closed with no tray icon; quitting");
+        unsafe { PostQuitMessage(0) };
+    }
+}
 
 fn icon() -> Icon {
     // A pink disc with a white microphone, drawn at 32x32.
@@ -38,9 +77,15 @@ fn icon() -> Icon {
     Icon::from_rgba(px, n as u32, n as u32).unwrap()
 }
 
-pub fn run(cfg: Config) {
+pub fn run(cfg: Config, launch: Launch) {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    MAIN_TID.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
+    i18n::init(&cfg.app.language);
+    util::set_log_level(if launch.debug { "debug" } else { &cfg.app.log_level });
+    if launch.debug {
+        util::force_debug();
     }
     if let Err(e) = hotkey::set_bindings(&cfg.hotkeys) {
         log!("hotkeys: {e}");
@@ -62,116 +107,97 @@ pub fn run(cfg: Config) {
         }
     });
     hotkey::install(ktx);
+    ipc::listen(tx.clone());
+    watch_config(tx.clone());
 
-    let main_tid = unsafe { GetCurrentThreadId() };
-    util::set_log_level(&cfg.app.log_level);
-    watch_config(tx.clone(), main_tid);
-
-    // Menu.
-    let menu = Menu::new();
-    let copy_last = MenuItem::new("Copy last transcript", true, None);
-    let pp = Submenu::new("Post-processing", true);
-    let mut pp_items: Vec<(String, CheckMenuItem)> = Vec::new();
-    let rebuild_pp = |pp: &Submenu, items: &mut Vec<(String, CheckMenuItem)>, cfg: &Config| {
-        for (_, it) in items.drain(..) {
-            let _ = pp.remove(&it);
-        }
-        let mut names = vec![String::new()];
-        names.extend(cfg.post_process.providers.iter().map(|t| t.name.clone()));
-        for name in names {
-            let label = if name.is_empty() { "Off".to_string() } else { name.clone() };
-            let on = if name.is_empty() {
-                !cfg.post_process.enabled
-            } else {
-                cfg.post_process.enabled && name == cfg.post_process.provider
-            };
-            let it = CheckMenuItem::new(label, true, on, None);
-            let _ = pp.append(&it);
-            items.push((name, it));
-        }
-    };
-    rebuild_pp(&pp, &mut pp_items, &cfg);
-    let settings = MenuItem::new("Settings…", true, None);
-    let unload = MenuItem::new("Unload model now", true, None);
-    let autostart = CheckMenuItem::new("Start with Windows", true, util::autostart_enabled(), None);
-    let edit = MenuItem::new("Edit config file…", true, None);
-    let open_log = MenuItem::new("Open log", true, None);
-    let quit = MenuItem::new("Quit", true, None);
-    let _ = menu.append_items(&[
-        &settings,
-        &copy_last,
-        &pp,
-        &PredefinedMenuItem::separator(),
-        &unload,
-        &autostart,
-        &edit,
-        &open_log,
-        &PredefinedMenuItem::separator(),
-        &quit,
-    ]);
-
-    let tooltip = format!("hasty — {} to dictate", cfg.hotkeys.transcribe);
-    let make_tray = |menu: &Menu| {
-        TrayIconBuilder::new()
-            .with_icon(icon())
-            .with_tooltip(&tooltip)
-            .with_menu(Box::new(menu.clone()))
-            .build()
-            .map_err(|e| log!("tray icon: {e}"))
-            .ok()
-    };
-    let mut tray = if cfg.app.show_tray_icon { make_tray(&menu) } else { None };
-
-    let (mtx, mrx) = mpsc::channel::<MenuEvent>();
-    MenuEvent::set_event_handler(Some(move |e| {
-        let _ = mtx.send(e);
-        // Wake the loop below.
-        unsafe {
-            let _ = PostThreadMessageW(main_tid, WM_APP + 11, WPARAM(0), LPARAM(0));
-        }
+    MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
+        PENDING.lock().unwrap().push(e.id.0);
+        wake(WM_MENU);
     }));
+
+    let mut cfg = cfg;
+    let want_tray = |c: &Config| c.app.show_tray_icon && !launch.no_tray;
+    let mut tray: Option<TrayIcon> = None;
+    let sync_tray = |tray: &mut Option<TrayIcon>, c: &Config| {
+        HAS_TRAY.store(want_tray(c), Ordering::Relaxed);
+        if !want_tray(c) {
+            *tray = None;
+            return;
+        }
+        let (menu, tip) = build_menu(c, BUSY.load(Ordering::Relaxed));
+        match tray {
+            Some(t) => {
+                t.set_menu(Some(Box::new(menu)));
+                let _ = t.set_tooltip(Some(tip));
+            }
+            None => {
+                *tray = TrayIconBuilder::new()
+                    .with_icon(icon())
+                    .with_tooltip(tip)
+                    .with_menu(Box::new(menu))
+                    .build()
+                    .map_err(|e| log!("tray icon: {e}"))
+                    .ok();
+            }
+        }
+    };
+    sync_tray(&mut tray, &cfg);
+
+    // Start-up, as in Handy: the panel opens unless started hidden (the
+    // setting counts only when there is a tray to live in), and on the
+    // first run it opens on the models page.
+    if !cfg.app.onboarded {
+        util::launch_settings_page("model");
+        let old = cfg.clone();
+        cfg.app.onboarded = true;
+        if let Err(e) = cfg.save_over(&old) {
+            log!("cannot save config: {e}");
+        }
+    } else if !(launch.start_hidden || (cfg.app.start_hidden && want_tray(&cfg))) {
+        util::launch_settings();
+    }
+    if update::just_updated() && cfg.app.show_whats_new {
+        update::show_whats_new();
+    }
+    if cfg.app.update_checks {
+        std::thread::spawn(|| match update::check() {
+            Ok(Some(r)) => {
+                log!("hasty {} is out: {}", r.version, r.url);
+                overlay::notice("Update available");
+            }
+            Ok(None) => {}
+            Err(e) => log!("update check failed: {e}"),
+        });
+    }
+    if let Some(c) = launch.command {
+        ipc::dispatch(c);
+    }
 
     let mut msg = MSG::default();
     unsafe {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            if msg.hwnd.is_invalid() && msg.message == WM_CONFIG_CHANGED {
-                if let Ok(c) = Config::load() {
-                    rebuild_pp(&pp, &mut pp_items, &c);
-                    autostart.set_checked(util::autostart_enabled());
-                    if c.app.show_tray_icon && tray.is_none() {
-                        tray = make_tray(&menu);
-                    } else if !c.app.show_tray_icon {
-                        tray = None;
-                    }
-                }
-            }
-            while let Ok(e) = mrx.try_recv() {
-                let id = e.id;
-                if id == *settings.id() {
-                    util::launch_settings();
-                } else if id == *copy_last.id() {
-                    if let Some((_, t)) = history::entries().into_iter().next() {
-                        if let Ok(mut cb) = arboard::Clipboard::new() {
-                            let _ = cb.set_text(t);
+            if msg.hwnd.is_invalid() {
+                match msg.message {
+                    WM_CONFIG_CHANGED => {
+                        if let Ok(c) = Config::load() {
+                            if c.app.language != cfg.app.language {
+                                i18n::init(&c.app.language);
+                            }
+                            cfg = c;
                         }
+                        sync_tray(&mut tray, &cfg);
                     }
-                } else if id == *unload.id() {
-                    let _ = tx.send(Msg::UnloadNow);
-                } else if id == *autostart.id() {
-                    util::set_autostart(autostart.is_checked());
-                } else if id == *edit.id() {
-                    util::open_path(&Config::path());
-                } else if id == *open_log.id() {
-                    util::open_path(&util::log_path());
-                } else if id == *quit.id() {
-                    PostQuitMessage(0);
-                } else if let Some((name, _)) = pp_items.iter().find(|(_, it)| *it.id() == id) {
-                    if let Err(e) = set_provider(name) {
-                        log!("cannot save config: {e}");
+                    WM_BUSY => sync_tray(&mut tray, &cfg),
+                    WM_MENU => {
+                        let ids: Vec<String> = std::mem::take(&mut *PENDING.lock().unwrap());
+                        for id in ids {
+                            if on_menu(&id, &tx) {
+                                cfg = Config::load().unwrap_or(cfg);
+                            }
+                        }
+                        sync_tray(&mut tray, &cfg);
                     }
-                    for (n, it) in &pp_items {
-                        it.set_checked(n == name);
-                    }
+                    _ => {}
                 }
             }
             let _ = TranslateMessage(&msg);
@@ -180,25 +206,186 @@ pub fn run(cfg: Config) {
     }
 }
 
-/// "" turns post-processing off; a name enables it with that provider.
-fn set_provider(name: &str) -> Result<(), String> {
-    let old = Config::load()?;
-    let mut c = old.clone();
-    c.post_process.enabled = !name.is_empty();
-    if !name.is_empty() {
-        c.post_process.provider = name.to_string();
+static PENDING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Handles a menu click; true when it changed the config.
+fn on_menu(id: &str, tx: &Sender<Msg>) -> bool {
+    let edit = |f: &dyn Fn(&mut Config)| -> bool {
+        let Ok(old) = Config::load() else { return false };
+        let mut c = old.clone();
+        f(&mut c);
+        match c.save_over(&old) {
+            Ok(()) => {
+                let _ = tx.send(Msg::Reload(c));
+                true
+            }
+            Err(e) => {
+                log!("cannot save config: {e}");
+                false
+            }
+        }
+    };
+    match id {
+        "settings" => util::launch_settings(),
+        "copy_last" => {
+            if let Some((_, text)) = history::entries().into_iter().next() {
+                if let Ok(mut cb) = arboard::Clipboard::new() {
+                    let _ = cb.set_text(text);
+                }
+            }
+        }
+        "cancel" => ipc::dispatch(ipc::Command::Cancel),
+        "unload" => {
+            let _ = tx.send(Msg::UnloadNow);
+        }
+        "check_updates" => {
+            overlay::notice("Checking for updates...");
+            std::thread::spawn(|| match update::check() {
+                Ok(Some(r)) => {
+                    overlay::notice("Update available");
+                    update::open_url(&r.url);
+                }
+                Ok(None) => overlay::notice("Up to date"),
+                Err(e) => {
+                    log!("update check failed: {e}");
+                    overlay::notice("Update check failed");
+                }
+            });
+        }
+        "quit" => unsafe { PostQuitMessage(0) },
+        _ => {
+            if let Some(m) = id.strip_prefix("model:") {
+                let m = m.to_string();
+                return edit(&move |c| c.engine.model = m.clone());
+            }
+            if let Some(l) = id.strip_prefix("language:") {
+                let l = l.to_string();
+                return edit(&move |c| c.transcription.language = l.clone());
+            }
+            if let Some(p) = id.strip_prefix("pp:") {
+                let p = p.to_string();
+                return edit(&move |c| {
+                    c.post_process.enabled = !p.is_empty();
+                    if !p.is_empty() {
+                        c.post_process.provider = p.clone();
+                    }
+                });
+            }
+        }
     }
-    c.save_over(&old)
+    false
+}
+
+/// The menu for this config and state, and the tooltip.
+fn build_menu(cfg: &Config, busy: bool) -> (Menu, String) {
+    let version = format!("hasty v{}", env!("CARGO_PKG_VERSION"));
+    let menu = Menu::new();
+    let sep = PredefinedMenuItem::separator;
+    let item = |id: &str, label: &str, enabled: bool| MenuItem::with_id(id, label, enabled, None);
+    let version_i = item("version", &version, false);
+    let copy_i = item("copy_last", &t("Copy Last Transcript"), !history::entries().is_empty());
+    let settings_i = item("settings", &t("Settings..."), true);
+    let updates_i = item("check_updates", &t("Check for Updates..."), cfg.app.update_checks);
+    let quit_i = item("quit", &t("Quit"), true);
+    if busy {
+        let cancel_i = item("cancel", &t("Cancel"), true);
+        let _ = menu.append_items(&[&version_i, &sep(), &cancel_i, &sep(), &copy_i, &sep(), &settings_i, &updates_i, &sep(), &quit_i]);
+        return (menu, version);
+    }
+
+    let entries = catalog::entries();
+    let installed: Vec<&catalog::Entry> = entries.iter().filter(|e| e.installed()).collect();
+    let selected = entries.iter().find(|e| e.is_selected(&cfg.engine.model));
+    let model_label = selected.map(|e| e.name.clone()).unwrap_or_else(|| t("Model"));
+    let models = Submenu::with_id("models", model_label, true);
+    for e in &installed {
+        let on = e.is_selected(&cfg.engine.model);
+        let _ = models.append(&CheckMenuItem::with_id(format!("model:{}", e.config_value()), &e.name, true, on, None));
+    }
+    let unload_i = item("unload", &t("Unload Model"), true);
+
+    let _ = menu.append_items(&[&version_i, &sep(), &copy_i, &sep(), &models]);
+    if let Some(lang) = selected.and_then(|e| language_submenu(cfg, e)) {
+        let _ = menu.append(&lang);
+    }
+    let _ = menu.append(&unload_i);
+    if !cfg.post_process.providers.is_empty() {
+        let pp = Submenu::with_id("pp", t("Post Process"), true);
+        let _ = pp.append(&CheckMenuItem::with_id("pp:", t("Off"), true, !cfg.post_process.enabled, None));
+        for p in &cfg.post_process.providers {
+            let on = cfg.post_process.enabled && p.name == cfg.post_process.provider;
+            let _ = pp.append(&CheckMenuItem::with_id(format!("pp:{}", p.name), &p.name, true, on, None));
+        }
+        let _ = menu.append(&pp);
+    }
+    let _ = menu.append_items(&[&sep(), &settings_i, &updates_i, &sep(), &quit_i]);
+    let tip = format!("{version} · {}", cfg.hotkeys.transcribe);
+    (menu, tip)
+}
+
+/// Handy's language submenu: Auto, the spoken languages the model hears,
+/// and the rest under "Other Languages". None when there is no choice.
+fn language_submenu(cfg: &Config, e: &catalog::Entry) -> Option<Submenu> {
+    if e.languages.len() < 2 {
+        return None;
+    }
+    let tr = &cfg.transcription;
+    let intent = if tr.language.is_empty() { "auto" } else { tr.language.as_str() };
+    let m = ModelLanguages { languages: &e.languages, detects: e.caps.language_detection, streaming: e.caps.streaming };
+    let ready = crate::engine::detector_path().is_some();
+    let status = langdetect::status(intent, &tr.spoken_languages, &m, tr.language_detection == "always", &catalog::detector_labels(), ready);
+    let id = |c: &str| langdetect::canonical(c).to_string();
+    let (active, auto_ok) = match status {
+        Status::Auto => ("auto".to_string(), true),
+        Status::Selected(l) => (id(&l), true),
+        Status::DetectorMissing { fallback: l } | Status::OneLanguage(l) | Status::NoMatch(l) | Status::Undetectable { language: l, .. } => (id(&l), false),
+    };
+    let mut codes: Vec<String> = Vec::new();
+    for c in e.languages.iter().map(|c| id(c)) {
+        if !codes.contains(&c) {
+            codes.push(c);
+        }
+    }
+    let mut main: Vec<String> = Vec::new();
+    for c in tr.spoken_languages.iter().map(|c| id(c)).chain((active != "auto").then(|| active.clone())) {
+        if codes.contains(&c) && !main.contains(&c) {
+            main.push(c);
+        }
+    }
+    let mut others: Vec<(String, String)> = codes.iter().filter(|c| !main.contains(c)).map(|c| (c.clone(), catalog::language_name(c))).collect();
+    others.sort_by(|a, b| a.1.cmp(&b.1));
+    if usize::from(auto_ok) + main.len() + others.len() < 2 {
+        return None;
+    }
+    let label = if active == "auto" { t("Auto") } else { catalog::language_name(&active) };
+    let sub = Submenu::with_id("language", format!("{} ({label})", t("Language")), true);
+    let check = |code: &str, name: &str, enabled: bool| CheckMenuItem::with_id(format!("language:{code}"), name, enabled, active == code, None);
+    let _ = sub.append(&check("auto", &t("Auto"), auto_ok));
+    if !main.is_empty() {
+        let _ = sub.append(&PredefinedMenuItem::separator());
+        for c in &main {
+            let _ = sub.append(&check(c, &catalog::language_name(c), true));
+        }
+    }
+    if !others.is_empty() {
+        let _ = sub.append(&PredefinedMenuItem::separator());
+        let o = Submenu::with_id("language_others", t("Other Languages"), true);
+        for (c, n) in &others {
+            let _ = o.append(&check(c, n, true));
+        }
+        let _ = sub.append(&o);
+    }
+    Some(sub)
 }
 
 /// Polls the config file's mtime; on change, reloads hotkeys, the worker and
 /// the tray menu.
-fn watch_config(tx: Sender<Msg>, main_tid: u32) {
+fn watch_config(tx: Sender<Msg>) {
     std::thread::spawn(move || {
         let mtime = || std::fs::metadata(Config::path()).and_then(|m| m.modified()).ok();
         let mut last: Option<SystemTime> = mtime();
         loop {
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(Duration::from_secs(1));
             let now = mtime();
             if now == last {
                 continue;
@@ -214,9 +401,7 @@ fn watch_config(tx: Sender<Msg>, main_tid: u32) {
                     if tx.send(Msg::Reload(c)).is_err() {
                         return;
                     }
-                    unsafe {
-                        let _ = PostThreadMessageW(main_tid, WM_CONFIG_CHANGED, WPARAM(0), LPARAM(0));
-                    }
+                    wake(WM_CONFIG_CHANGED);
                 }
                 Err(e) => log!("config not reloaded: {e}"),
             }

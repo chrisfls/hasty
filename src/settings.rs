@@ -535,6 +535,7 @@ impl App {
                 number(ui, &mut a.extra_buffer_ms, 0..=2000, "ms");
             });
         });
+        let out_dev = self.cfg.audio.output_device.clone();
         let f = &mut self.cfg.feedback;
         card(ui, "Feedback", |ui| {
             toggle(ui, "Sounds", "Plays a cue when recording starts and stops.", &mut f.sounds);
@@ -555,7 +556,7 @@ impl App {
                                 }
                             });
                         if ui.add_sized([56.0, 30.0], egui::Button::new("Play")).clicked() {
-                            sound::preview(f);
+                            sound::preview(f, &out_dev);
                         }
                     });
                 });
@@ -1015,7 +1016,7 @@ impl App {
                         let cfg = self.cfg.clone();
                         let input = self.test_input.clone();
                         std::thread::spawn(move || {
-                            let _ = tx.send(postprocess::run(&cfg, &input));
+                            let _ = tx.send(postprocess::run(&cfg, &input).unwrap_or_else(|e| format!("Failed: {e}")));
                         });
                         self.test_rx = Some(rx);
                     }
@@ -1036,6 +1037,7 @@ impl App {
     }
 
     fn page_history(&mut self, ui: &mut egui::Ui) {
+        let out_dev = self.cfg.audio.output_device.clone();
         let h = &mut self.cfg.history;
         card(ui, "Retention", |ui| {
             row(ui, "Entries to keep", "", |ui| {
@@ -1143,7 +1145,7 @@ impl App {
                                     start = Some((time.clone(), wav.clone()));
                                 }
                                 if ui.small_button("Play").clicked() {
-                                    sound::play_file(&wav);
+                                    sound::play_file(&wav, &out_dev);
                                 }
                             }
                         });
@@ -1370,4 +1372,6 @@ pub fn run(page: Option<&str>) {
     if let Err(e) = eframe::run_native(TITLE, options, creator) {
         crate::log!("settings panel failed: {e}");
     }
+    // Without a tray icon, closing the panel quits hasty, as in Handy.
+    crate::ipc::send(crate::ipc::Command::PanelClosed);
 }

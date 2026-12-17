@@ -28,6 +28,8 @@ pub enum Action {
 pub enum KeyEvent {
     Down(Action, Instant),
     Up(Action, Instant),
+    /// From the CLI: starts a latched recording, or finishes the running one.
+    Toggle(Action, Instant),
     Cancel,
 }
 

@@ -20,7 +20,18 @@ macro_rules! log {
 /// 0 = errors only, 1 = info, 2 = debug. Set from app.log_level.
 pub static LOG_LEVEL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
 
+static FORCED_DEBUG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// --debug: debug logging for this run, whatever the config says.
+pub fn force_debug() {
+    FORCED_DEBUG.store(true, std::sync::atomic::Ordering::Relaxed);
+    LOG_LEVEL.store(2, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn set_log_level(l: &str) {
+    if FORCED_DEBUG.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let v = match l {
         "error" => 0,
         "debug" => 2,
@@ -156,5 +167,12 @@ pub fn open_path(path: &std::path::Path) {
 pub fn launch_settings() {
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::process::Command::new(exe).arg("settings").spawn();
+    }
+}
+
+/// The settings panel, opened on `page`.
+pub fn launch_settings_page(page: &str) {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe).args(["settings", page]).spawn();
     }
 }

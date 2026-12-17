@@ -28,6 +28,8 @@ pub struct Hotkeys {
     /// "hold_or_toggle" | "hold" | "toggle"
     pub mode: String,
     pub hold_threshold_ms: u64,
+    /// hook (sees key releases) | register_hotkey (toggle only) | none (CLI only)
+    pub implementation: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -39,6 +41,12 @@ pub struct Audio {
     pub keep_open: bool,
     pub mute_while_recording: bool,
     pub extra_buffer_ms: u64,
+    /// 0 averages every channel; n records only channel n (1-based).
+    pub channel: u16,
+    /// Used instead of `microphone` while the laptop lid is closed.
+    pub clamshell_microphone: String,
+    /// Part of the output device name for the cues ("" = system default).
+    pub output_device: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -65,6 +73,15 @@ pub struct Transcription {
     pub custom_words: Vec<String>,
     pub word_correction_threshold: f64,
     pub append_trailing_space: bool,
+    /// Languages the user speaks, in order of preference (ISO 639-1 codes).
+    pub spoken_languages: Vec<String>,
+    /// when_needed | always
+    pub language_detection: String,
+    pub language_detection_window_secs: u32,
+    /// as_transcribed | simplified | traditional_tw | traditional_hk
+    pub chinese_script: String,
+    /// silero | earshot
+    pub vad_backend: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -79,6 +96,8 @@ pub struct Output {
     pub auto_submit: bool,
     /// enter | ctrl_enter | shift_enter
     pub auto_submit_key: String,
+    /// Restore the clipboard once the target app has read it.
+    pub reliable_paste: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -91,6 +110,8 @@ pub struct Feedback {
     pub custom_stop: String,
     /// top | bottom | none
     pub overlay_position: String,
+    /// live | minimal | none
+    pub overlay_style: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -107,6 +128,15 @@ pub struct App {
     pub log_level: String,
     /// Settings panel colours: system | light | dark
     pub theme: String,
+    /// UI language: "auto" (the system's) or a code such as "pt".
+    pub language: String,
+    /// false opens the settings panel at every start.
+    pub start_hidden: bool,
+    pub update_checks: bool,
+    pub show_whats_new: bool,
+    pub experimental: bool,
+    /// Set once the first-run welcome was shown.
+    pub onboarded: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -138,6 +168,8 @@ pub struct Provider {
     pub base_url: String,
     pub model: String,
     pub api_key: String,
+    /// Ask an HTTP provider for JSON {"transcription": ...} (response_format).
+    pub structured_output: bool,
 }
 
 impl Default for Config {
@@ -196,14 +228,48 @@ impl Config {
         Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// Changes one string key in the file, keeping comments and layout.
-    pub fn set(section: &str, key: &str, value: &str) -> Result<(), String> {
-        let mut c = Self::load()?;
-        let old = c.clone();
-        let mut t = toml::Value::try_from(&c).map_err(|e| e.to_string())?;
-        t[section][key] = toml::Value::String(value.into());
-        c = t.try_into().map_err(|e: toml::de::Error| e.to_string())?;
-        c.save_over(&old)
+    /// The value at "section.key" (or a whole "section").
+    pub fn get(&self, path: &str) -> Result<toml::Value, String> {
+        let mut v = toml::Value::try_from(self).map_err(|e| e.to_string())?;
+        for part in path.split('.') {
+            v = v.get(part).cloned().ok_or_else(|| format!("unknown key '{path}'; see `hasty config list`"))?;
+        }
+        Ok(v)
+    }
+
+    /// Sets "section.key" from text as typed on a command line: TOML syntax
+    /// (true, 5, 0.3, ["a", "b"]) or a bare string. Checks the type against
+    /// the current value and the allowed values, and keeps the file's
+    /// comments. Returns the value stored.
+    pub fn set_path(path: &str, raw: &str) -> Result<toml::Value, String> {
+        let old = Self::load()?;
+        let (section, key) = path.split_once('.').ok_or("use section.key, such as audio.microphone")?;
+        let cur = old.get(path)?;
+        let v = coerce(&cur, raw).map_err(|e| format!("{path}: {e}"))?;
+        check_choice(path, &v)?;
+        let mut t = toml::Value::try_from(&old).map_err(|e| e.to_string())?;
+        t[section][key] = v.clone();
+        let c: Config = t.try_into().map_err(|e: toml::de::Error| e.to_string())?;
+        c.save_over(&old)?;
+        Ok(v)
+    }
+
+    /// Every scalar and list setting as (section.key, value).
+    pub fn flat(&self) -> Vec<(String, toml::Value)> {
+        let mut out = Vec::new();
+        if let Ok(toml::Value::Table(t)) = toml::Value::try_from(self) {
+            for (s, v) in t {
+                if let toml::Value::Table(inner) = v {
+                    for (k, v) in inner {
+                        let tables = matches!(&v, toml::Value::Array(a) if a.iter().any(|x| x.is_table()));
+                        if !tables {
+                            out.push((format!("{s}.{k}"), v));
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Writes the keys that differ from `old` into the file, keeping the
@@ -294,7 +360,7 @@ pub fn home() -> PathBuf {
 }
 
 pub fn hf_hub() -> PathBuf {
-    home().join(".cache/huggingface/hub")
+    home().join(".cache").join("huggingface").join("hub")
 }
 
 pub fn models_dir() -> PathBuf {
@@ -329,6 +395,65 @@ pub fn available_models() -> Vec<String> {
     out.sort();
     out.dedup();
     out
+}
+
+/// Allowed values of the settings that take one of a fixed set.
+pub const CHOICES: &[(&str, &[&str])] = &[
+    ("hotkeys.mode", &["hold_or_toggle", "hold", "toggle"]),
+    ("hotkeys.implementation", &["hook", "register_hotkey", "none"]),
+    ("engine.accelerator", &["auto", "gpu", "cpu"]),
+    ("engine.unload_after", &["never", "immediately", "2m", "5m", "10m", "15m", "1h"]),
+    ("transcription.language_detection", &["when_needed", "always"]),
+    ("transcription.chinese_script", &["as_transcribed", "simplified", "traditional_tw", "traditional_hk"]),
+    ("transcription.vad_backend", &["silero", "earshot"]),
+    ("output.paste_method", &["ctrl_v", "ctrl_shift_v", "shift_insert", "direct", "none", "external_script"]),
+    ("output.clipboard", &["dont_modify", "copy"]),
+    ("output.auto_submit_key", &["enter", "ctrl_enter", "shift_enter"]),
+    ("feedback.sound_theme", &["marimba", "pop", "custom"]),
+    ("feedback.overlay_position", &["top", "bottom", "none"]),
+    ("feedback.overlay_style", &["live", "minimal", "none"]),
+    ("history.keep_recordings", &["never", "preserve_limit", "3d", "2w", "3m"]),
+    ("app.log_level", &["error", "info", "debug"]),
+    ("app.theme", &["system", "light", "dark"]),
+];
+
+pub fn choices(path: &str) -> Option<&'static [&'static str]> {
+    if path == "app.language" {
+        return Some(crate::i18n::CODES);
+    }
+    CHOICES.iter().find(|(k, _)| *k == path).map(|(_, v)| *v)
+}
+
+fn check_choice(path: &str, v: &toml::Value) -> Result<(), String> {
+    match (choices(path), v.as_str()) {
+        (Some(c), Some(s)) if !c.contains(&s) => Err(format!("{path} must be one of: {}", c.join(", "))),
+        _ => Ok(()),
+    }
+}
+
+/// Parses `raw` into a value of the same type as `cur`.
+fn coerce(cur: &toml::Value, raw: &str) -> Result<toml::Value, String> {
+    use toml::Value as V;
+    let parsed = toml::from_str::<toml::Table>(&format!("v = {raw}")).ok().and_then(|mut t| t.remove("v"));
+    Ok(match cur {
+        V::String(_) => match parsed {
+            Some(V::String(s)) => V::String(s),
+            _ => V::String(raw.to_string()),
+        },
+        V::Boolean(_) => match raw.to_lowercase().as_str() {
+            "true" | "on" | "yes" | "1" => V::Boolean(true),
+            "false" | "off" | "no" | "0" => V::Boolean(false),
+            _ => return Err(format!("expected true or false, got '{raw}'")),
+        },
+        V::Integer(_) => V::Integer(raw.trim().parse().map_err(|_| format!("expected a whole number, got '{raw}'"))?),
+        V::Float(_) => V::Float(raw.trim().parse().map_err(|_| format!("expected a number, got '{raw}'"))?),
+        V::Array(_) => match parsed {
+            Some(V::Array(a)) => V::Array(a),
+            // A comma-separated list: a, b, c
+            _ => V::Array(raw.split(',').map(str::trim).filter(|s| !s.is_empty()).map(|s| V::String(s.into())).collect()),
+        },
+        _ => return Err("this setting is a table; edit it with `hasty config edit`".into()),
+    })
 }
 
 fn to_item(key: &str, v: &toml::Value) -> Result<toml_edit::Item, String> {

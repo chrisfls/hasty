@@ -14,75 +14,106 @@ use crate::util::expand_env;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Returns the processed text, or `text` unchanged on any failure.
-pub fn run(cfg: &Config, text: &str) -> String {
+/// The processed text. Err (with the reason) when the provider failed;
+/// the caller then keeps the transcript, as Handy does.
+pub fn run(cfg: &Config, text: &str) -> Result<String, String> {
     let pp = &cfg.post_process;
-    let Some(p) = pp.providers.iter().find(|t| t.name == pp.provider) else {
-        return text.to_string();
-    };
     if text.trim().is_empty() {
-        return text.to_string();
+        return Ok(text.to_string());
     }
+    let p = pp
+        .providers
+        .iter()
+        .find(|t| t.name == pp.provider)
+        .ok_or_else(|| format!("no provider named '{}'", pp.provider))?;
     let t = Instant::now();
     let prompt = cfg.prompt().replace("${output}", text);
     let r = match p.kind.as_str() {
+        "openai" if p.structured_output => structured(p, &cfg.prompt(), text, pp.timeout_secs).or_else(|e| {
+            log!("structured output failed ({e}); asking again as plain text");
+            http(p, &prompt, pp.timeout_secs)
+        }),
         "openai" | "anthropic" => http(p, &prompt, pp.timeout_secs),
         _ if p.command.is_empty() => Err("empty command".into()),
         _ => exec(&p.command, &prompt, text, pp.timeout_secs),
     };
-    match r {
-        Ok(out) if !out.trim().is_empty() => {
+    let r = match r.map(|out| clean(&out)) {
+        Ok(out) if !out.is_empty() => {
             log!("post-process '{}' took {} ms", p.name, t.elapsed().as_millis());
-            out.trim().to_string()
+            Ok(out)
         }
-        Ok(_) => {
-            log!("post-process '{}' printed nothing; keeping the transcript", p.name);
-            text.to_string()
-        }
-        Err(e) => {
-            log!("post-process '{}' failed: {e}", p.name);
-            text.to_string()
+        Ok(_) => Err(format!("'{}' printed nothing", p.name)),
+        Err(e) => Err(format!("'{}' failed: {e}", p.name)),
+    };
+    if let Err(e) = &r {
+        log!("post-process {e}; keeping the transcript");
+    }
+    r
+}
+
+/// Drops a leading <think> block, which some endpoints cannot turn off, and
+/// the invisible characters some models insert, as Handy does.
+fn clean(s: &str) -> String {
+    let mut s = s.trim();
+    if let Some(rest) = s.strip_prefix("<think>") {
+        if let Some(end) = rest.find("</think>") {
+            s = rest[end + "</think>".len()..].trim_start();
         }
     }
+    s.replace(['\u{200B}', '\u{200C}', '\u{200D}', '\u{FEFF}'], "").trim().to_string()
+}
+
+/// Handy's structured output: the prompt is the system message, the
+/// transcript the user message, and the reply JSON {"transcription": ...}.
+fn structured(p: &Provider, template: &str, transcript: &str, timeout: u64) -> Result<String, String> {
+    let system = template.replace("${output}", "").trim().to_string();
+    let body = serde_json::json!({
+        "model": p.model,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": transcript}],
+        "response_format": {"type": "json_schema", "json_schema": {"name": "transcription_output", "strict": true,
+            "schema": {"type": "object", "properties": {"transcription": {"type": "string",
+                "description": "The cleaned and processed transcription text"}},
+                "required": ["transcription"], "additionalProperties": false}}},
+    });
+    let out = chat(p, "chat/completions", &body, timeout)?;
+    let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| format!("bad response: {e}"))?;
+    let content = v["choices"][0]["message"]["content"].as_str().ok_or_else(|| format!("unexpected response: {out}"))?;
+    let content = clean(content);
+    Ok(match serde_json::from_str::<serde_json::Value>(&content) {
+        Ok(j) => j["transcription"].as_str().map(String::from).unwrap_or(content),
+        Err(_) => content,
+    })
 }
 
 /// Chat request to an OpenAI-compatible or Anthropic API through curl, which
 /// ships with Windows 10+, macOS and Linux; no HTTP/TLS stack in hasty.
 fn http(p: &Provider, prompt: &str, timeout: u64) -> Result<String, String> {
-    let base = p.base_url.trim_end_matches('/');
-    let key = expand_env(&p.api_key);
     let anthropic = p.kind == "anthropic";
-    let (url, body) = if anthropic {
-        (
-            format!("{base}/messages"),
-            serde_json::json!({"model": p.model, "max_tokens": 4096,
-                "messages": [{"role": "user", "content": prompt}]}),
-        )
+    let body = if anthropic {
+        serde_json::json!({"model": p.model, "max_tokens": 4096, "messages": [{"role": "user", "content": prompt}]})
     } else {
-        (
-            format!("{base}/chat/completions"),
-            serde_json::json!({"model": p.model, "messages": [{"role": "user", "content": prompt}]}),
-        )
+        serde_json::json!({"model": p.model, "messages": [{"role": "user", "content": prompt}]})
     };
+    let out = chat(p, if anthropic { "messages" } else { "chat/completions" }, &body, timeout)?;
+    let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| format!("bad response: {e}"))?;
+    let text = if anthropic { &v["content"][0]["text"] } else { &v["choices"][0]["message"]["content"] };
+    text.as_str().map(String::from).ok_or_else(|| format!("unexpected response: {out}"))
+}
+
+/// POSTs `body` to {base_url}/{path} with the provider's key; the reply body.
+fn chat(p: &Provider, path: &str, body: &serde_json::Value, timeout: u64) -> Result<String, String> {
+    let key = expand_env(&p.api_key);
     let mut argv: Vec<String> = ["curl", "-sS", "--fail-with-body", "-X", "POST", "-H", "content-type: application/json", "--data-binary", "@-"]
         .iter()
         .map(|s| s.to_string())
         .collect();
-    let mut hdr = |h: String| {
-        argv.push("-H".into());
-        argv.push(h);
-    };
-    if anthropic {
-        hdr(format!("x-api-key: {key}"));
-        hdr("anthropic-version: 2023-06-01".into());
+    if p.kind == "anthropic" {
+        argv.extend(["-H".into(), format!("x-api-key: {key}"), "-H".into(), "anthropic-version: 2023-06-01".into()]);
     } else if !key.is_empty() {
-        hdr(format!("authorization: Bearer {key}"));
+        argv.extend(["-H".into(), format!("authorization: Bearer {key}")]);
     }
-    argv.push(url);
-    let out = exec(&argv, &body.to_string(), "", timeout)?;
-    let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| format!("bad response: {e}"))?;
-    let text = if anthropic { &v["content"][0]["text"] } else { &v["choices"][0]["message"]["content"] };
-    text.as_str().map(String::from).ok_or_else(|| format!("unexpected response: {out}"))
+    argv.push(format!("{}/{path}", p.base_url.trim_end_matches('/')));
+    exec(&argv, &body.to_string(), "", timeout)
 }
 
 /// The model ids the provider offers (GET {base_url}/models).

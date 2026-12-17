@@ -20,11 +20,20 @@ hound = "3.5"
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 serde_json = "1.0.157"
 sha2 = "0.10"
+# Audio files for `hasty transcribe` and the history (Handy's formats).
+symphonia = { version = "0.5.5", default-features = false, features = ["aac", "alac", "isomp4", "mp3", "aiff", "flac", "vorbis", "ogg", "wav", "pcm"] }
+# Opus voice notes, which symphonia cannot decode. Pure Rust, no cmake.
+opus-pure = "0.2"
+# The light VAD (vad_backend = "earshot").
+earshot = "1.2.2"
+# Chinese script conversion (transcription.chinese_script).
+ferrous-opencc = "0.2.3"
 
 [dependencies.windows]
 version = "0.61"
 features = [
   "Win32_Foundation",
+  "Win32_Globalization",
   "Win32_Graphics_Gdi",
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",
@@ -33,6 +42,9 @@ features = [
   "Win32_System_Variant",
   "Win32_Security",
   "Win32_System_Console",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
   "Win32_System_LibraryLoader",
   "Win32_System_Registry",
   "Win32_System_SystemInformation",

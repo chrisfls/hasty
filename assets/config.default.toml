@@ -11,6 +11,10 @@ cancel = "escape"          # only intercepted while recording
 # records until you release. Also "hold" (push to talk) or "toggle".
 mode = "hold_or_toggle"
 hold_threshold_ms = 300
+# hook: sees key releases (hold to talk). register_hotkey: the system
+# hotkey API, toggle only. none: no global keys; drive hasty from the CLI
+# (hasty --toggle-transcription), e.g. from another hotkey tool.
+implementation = "hook"
 
 [audio]
 microphone = ""            # part of the device name; "" = system default
@@ -18,14 +22,17 @@ always_on = false          # keep the mic open between recordings (faster start)
 keep_open = false          # keep the mic open for 30 s after each recording
 mute_while_recording = false  # mute speakers while recording
 extra_buffer_ms = 0        # keep recording this long after you stop
+channel = 0                # 0 = mix all channels; n = only channel n
+clamshell_microphone = ""  # used instead while the laptop lid is closed
+output_device = ""         # part of the device name for the cues; "" = default
 
 [engine]
 # "owner/repo/file.gguf" is looked up in the Hugging Face cache
 # (~/.cache/huggingface/hub), where Handy downloads models.
 # An absolute path or a file name in the hasty models folder also works.
 model = "handy-computer/cohere-transcribe-2.0-nano-gguf/cohere-transcribe-2.0-nano-Q8_0.gguf"
-accelerator = "gpu"        # auto | gpu (falls back to CPU) | cpu
-gpu_device = "AMD Radeon"  # part of a device name; `hasty devices` lists them
+accelerator = "auto"       # auto | gpu (falls back to CPU) | cpu
+gpu_device = ""            # part of a device name; `hasty devices` lists them
 unload_after = "5m"        # never | immediately | 2m | 5m | 10m | 15m | 1h
 
 [transcription]
@@ -39,6 +46,14 @@ custom_filler_words = []   # extra words to drop
 custom_words = []          # names and jargon; also fixes near misses
 word_correction_threshold = 0.18  # 0 = exact only, higher = looser
 append_trailing_space = false
+# Languages you speak, in order of preference ("pt", "en", ...). With
+# language = "auto" and two or more of them, a small detector picks one
+# of them per take; with one, that one is used.
+spoken_languages = []
+language_detection = "when_needed"  # when_needed (models that cannot detect) | always
+language_detection_window_secs = 5  # seconds of speech the detector hears
+chinese_script = "as_transcribed"   # as_transcribed | simplified | traditional_tw | traditional_hk
+vad_backend = "silero"     # silero | earshot
 
 [output]
 # ctrl_v | ctrl_shift_v | shift_insert | direct (types the text) | none |
@@ -50,6 +65,7 @@ paste_delay_ms = 60
 paste_delay_after_ms = 150
 auto_submit = false
 auto_submit_key = "enter"  # enter | ctrl_enter | shift_enter
+reliable_paste = false     # restore the clipboard once the app has read it
 
 [feedback]
 sounds = true
@@ -58,6 +74,7 @@ volume = 1.0
 custom_start = ""          # .wav files for the custom theme
 custom_stop = ""
 overlay_position = "top"   # top | bottom | none
+overlay_style = "live"     # live (shows the words as you speak) | minimal | none
 
 [history]
 limit = 5
@@ -67,6 +84,12 @@ keep_recordings = "never"  # never | preserve_limit | 3d | 2w | 3m
 show_tray_icon = true      # when hidden, run hasty again to open the settings
 log_level = "info"         # error | info | debug
 theme = "system"           # settings panel: system | light | dark
+language = "auto"          # UI language: auto | en | pt | es | ...
+start_hidden = true        # false opens the settings at every start
+update_checks = true       # look for a new release once a day
+show_whats_new = true      # open the release notes after an update
+experimental = false       # show experimental settings
+onboarded = false          # the first-run welcome was shown
 
 [post_process]
 enabled = false            # enables the post-process hotkey
@@ -100,6 +123,8 @@ Return only the cleaned text."""
 # the result. It runs hidden (no console window) and also gets the
 # transcript in HASTY_TRANSCRIPT.
 # kind = "openai" / "anthropic": an HTTP API (Ollama, LM Studio, OpenRouter...).
+# structured_output = true sends the prompt as the system message and asks
+# an OpenAI-style API for JSON, so the reply never carries chatter.
 [[post_process.providers]]
 name = "claude"
 kind = "command"
@@ -143,6 +168,7 @@ kind = "openai"
 base_url = "https://api.openai.com/v1"
 model = "gpt-4o-mini"
 api_key = ""
+structured_output = true   # ask for JSON {"transcription": ...}
 
 [[post_process.providers]]
 name = "OpenRouter"
@@ -150,6 +176,7 @@ kind = "openai"
 base_url = "https://openrouter.ai/api/v1"
 model = ""
 api_key = ""
+structured_output = true   # ask for JSON {"transcription": ...}
 
 [[post_process.providers]]
 name = "Groq"
@@ -164,6 +191,7 @@ kind = "openai"
 base_url = "https://api.cerebras.ai/v1"
 model = ""
 api_key = ""
+structured_output = true   # ask for JSON {"transcription": ...}
 
 [[post_process.providers]]
 name = "Anthropic"
