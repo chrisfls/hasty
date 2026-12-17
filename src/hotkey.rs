@@ -1,8 +1,11 @@
-//! Global hotkeys through a low-level keyboard hook. RegisterHotKey cannot see
-//! key releases, which hold-to-talk needs. The hook only compares a few
-//! integers and posts to a channel, so it never stalls typing.
+//! Global hotkeys, through one of Handy's three keyboard implementations:
+//! a low-level keyboard hook (the default; it sees key releases, so
+//! hold-to-talk works), RegisterHotKey (no hook, toggle only, for machines
+//! that block hooks), or none (drive hasty with `hasty --toggle-transcription`).
+//! The hook only compares a few integers and posts to a channel, so it never
+//! stalls typing.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::Instant;
@@ -56,6 +59,11 @@ static BINDINGS: RwLock<Bindings> = RwLock::new(Bindings {
     post: Combo { mods: 0, vk: 0 },
     cancel: Combo { mods: 0, vk: 0 },
 });
+const HOOK: u8 = 0;
+const REGISTER: u8 = 1;
+const NONE: u8 = 2;
+static MODE: AtomicU8 = AtomicU8::new(HOOK);
+
 static TX: OnceLock<Mutex<Sender<KeyEvent>>> = OnceLock::new();
 /// The worker sets this while a recording runs; only then is the cancel key
 /// taken from other apps.
@@ -109,6 +117,12 @@ fn vk_of(k: &str) -> Option<u32> {
 }
 
 pub fn set_bindings(h: &Hotkeys) -> Result<(), String> {
+    let mode = match h.implementation.as_str() {
+        "register_hotkey" => REGISTER,
+        "none" => NONE,
+        _ => HOOK,
+    };
+    MODE.store(mode, Ordering::Relaxed);
     let b = Bindings {
         transcribe: parse(&h.transcribe)?,
         post: parse(&h.transcribe_post_process)?,
@@ -177,7 +191,7 @@ fn handle(vk: u32, msg: u32) -> bool {
             return true; // swallow auto-repeat and the release
         }
     }
-    if !down {
+    if !down || MODE.load(Ordering::Relaxed) != HOOK {
         return false;
     }
     let b = BINDINGS.read().unwrap();
@@ -194,6 +208,56 @@ fn handle(vk: u32, msg: u32) -> bool {
         return true;
     }
     false
+}
+
+const ID_TRANSCRIBE: i32 = 1;
+const ID_POST: i32 = 2;
+const ID_CANCEL: i32 = 3;
+
+/// In the register_hotkey mode, (re)registers the shortcuts on the calling
+/// thread, which must be the one that pumps WM_HOTKEY. The cancel key is held
+/// only while recording, like the hook does. Other modes unregister them all.
+pub fn sync_registered(recording: bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+    };
+    unsafe {
+        for id in [ID_TRANSCRIBE, ID_POST, ID_CANCEL] {
+            let _ = UnregisterHotKey(None, id);
+        }
+    }
+    if MODE.load(Ordering::Relaxed) != REGISTER {
+        return;
+    }
+    let b = BINDINGS.read().unwrap();
+    let mut wanted = vec![(ID_TRANSCRIBE, b.transcribe)];
+    if b.post != b.transcribe {
+        wanted.push((ID_POST, b.post));
+    }
+    if recording {
+        wanted.push((ID_CANCEL, b.cancel));
+    }
+    for (id, c) in wanted {
+        let mut m = MOD_NOREPEAT;
+        for (bit, flag) in [(CTRL, MOD_CONTROL), (SHIFT, MOD_SHIFT), (ALT, MOD_ALT), (WIN, MOD_WIN)] {
+            if c.mods & bit != 0 {
+                m |= flag;
+            }
+        }
+        if let Err(e) = unsafe { RegisterHotKey(None, id, m, c.vk) } {
+            crate::log!("hotkeys: could not register shortcut {id}: {e} (another app may own it)");
+        }
+    }
+}
+
+/// A WM_HOTKEY from sync_registered's shortcuts.
+pub fn on_hotkey(id: usize) {
+    match id as i32 {
+        ID_CANCEL => send(KeyEvent::Cancel),
+        ID_TRANSCRIBE if !settings_focused() => send(KeyEvent::Toggle(Action::Transcribe, Instant::now())),
+        ID_POST if !settings_focused() => send(KeyEvent::Toggle(Action::PostProcess, Instant::now())),
+        _ => {}
+    }
 }
 
 /// True while the settings panel has focus, so you can record a new hotkey

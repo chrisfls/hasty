@@ -13,7 +13,7 @@ use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, PostQuitMessage, PostThreadMessageW, TranslateMessage, MSG, WM_APP,
+    DispatchMessageW, GetMessageW, PostQuitMessage, PostThreadMessageW, TranslateMessage, MSG, WM_APP, WM_HOTKEY,
 };
 
 use crate::cli::Launch;
@@ -107,6 +107,7 @@ pub fn run(cfg: Config, launch: Launch) {
         }
     });
     hotkey::install(ktx);
+    hotkey::sync_registered(false);
     ipc::listen(tx.clone());
     watch_config(tx.clone());
 
@@ -185,9 +186,14 @@ pub fn run(cfg: Config, launch: Launch) {
                             }
                             cfg = c;
                         }
+                        hotkey::sync_registered(BUSY.load(Ordering::Relaxed));
                         sync_tray(&mut tray, &cfg);
                     }
-                    WM_BUSY => sync_tray(&mut tray, &cfg),
+                    WM_BUSY => {
+                        hotkey::sync_registered(BUSY.load(Ordering::Relaxed));
+                        sync_tray(&mut tray, &cfg);
+                    }
+                    WM_HOTKEY => hotkey::on_hotkey(msg.wParam.0),
                     WM_MENU => {
                         let ids: Vec<String> = std::mem::take(&mut *PENDING.lock().unwrap());
                         for id in ids {
