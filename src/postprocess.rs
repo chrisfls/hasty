@@ -85,6 +85,29 @@ fn http(p: &Provider, prompt: &str, timeout: u64) -> Result<String, String> {
     text.as_str().map(String::from).ok_or_else(|| format!("unexpected response: {out}"))
 }
 
+/// The model ids the provider offers (GET {base_url}/models).
+pub fn list_models(p: &Provider) -> Result<Vec<String>, String> {
+    let key = expand_env(&p.api_key);
+    let mut argv: Vec<String> = vec!["curl".into(), "-sS".into(), "--fail-with-body".into()];
+    if p.kind == "anthropic" {
+        argv.extend(["-H".into(), format!("x-api-key: {key}"), "-H".into(), "anthropic-version: 2023-06-01".into()]);
+    } else if !key.is_empty() {
+        argv.extend(["-H".into(), format!("authorization: Bearer {key}")]);
+    }
+    argv.push(format!("{}/models", p.base_url.trim_end_matches('/')));
+    let out = exec(&argv, "", "", 20)?;
+    let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| format!("bad response: {e}"))?;
+    let mut ids: Vec<String> = v["data"]
+        .as_array()
+        .or(v["models"].as_array())
+        .ok_or_else(|| "the reply has no model list".to_string())?
+        .iter()
+        .filter_map(|m| m["id"].as_str().or(m["name"].as_str()).map(String::from))
+        .collect();
+    ids.sort();
+    Ok(ids)
+}
+
 fn exec(argv: &[String], stdin: &str, transcript: &str, timeout: u64) -> Result<String, String> {
     let argv: Vec<String> = argv.iter().map(|a| expand_env(a)).collect();
     let program = resolve(&argv[0]).ok_or_else(|| format!("'{}' not found in PATH", argv[0]))?;

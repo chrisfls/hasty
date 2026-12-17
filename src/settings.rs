@@ -93,6 +93,11 @@ struct App {
     applied_theme: String,
     starred: std::collections::HashSet<String>,
     show_log: bool,
+    models_rx: Option<Receiver<Result<Vec<String>, String>>>,
+    provider_models: Vec<String>,
+    job: Option<(String, Receiver<Result<String, String>>)>,
+    file_path: String,
+    file_result: String,
 }
 
 fn mtime() -> Option<SystemTime> {
@@ -132,6 +137,11 @@ impl App {
             applied_theme: String::new(),
             starred: history::starred(),
             show_log: false,
+            models_rx: None,
+            provider_models: Vec::new(),
+            job: None,
+            file_path: String::new(),
+            file_result: String::new(),
         };
         a.sync_buffers();
         a
@@ -857,6 +867,21 @@ impl App {
 
         let edit_provider = &mut self.edit_provider;
         let command = &mut self.command;
+        if let Some(rx) = &self.models_rx {
+            match rx.try_recv() {
+                Ok(Ok(list)) => {
+                    self.provider_models = list;
+                    self.models_rx = None;
+                }
+                Ok(Err(e)) => {
+                    self.error = format!("Cannot list models: {e}");
+                    self.models_rx = None;
+                }
+                Err(_) => ui.ctx().request_repaint_after(Duration::from_millis(200)),
+            }
+        }
+        let models_rx = &mut self.models_rx;
+        let provider_models = &mut self.provider_models;
         card(ui, "Providers", |ui| {
             row(ui, "Edit provider", "", |ui| {
                 if ui.add_enabled(pp.providers.len() > 1, egui::Button::new("Remove")).clicked() {
@@ -908,8 +933,32 @@ impl App {
                         text_field(ui, &mut p.base_url, "https://api.example.com/v1");
                     });
                     row(ui, "Model", "", |ui| {
-                        text_field(ui, &mut p.model, "model name");
+                        ui.horizontal(|ui| {
+                            ui.set_width(CTRL_W);
+                            let busy = models_rx.is_some();
+                            let b = egui::Button::new(if busy { "…" } else { "Fetch" });
+                            if ui.add_enabled_ui(!busy, |ui| ui.add_sized([56.0, 30.0], b)).inner.on_hover_text("List the models this provider offers.").clicked() {
+                                let (tx, rx) = mpsc::channel();
+                                let prov = p.clone();
+                                std::thread::spawn(move || {
+                                    let _ = tx.send(postprocess::list_models(&prov));
+                                });
+                                *models_rx = Some(rx);
+                                provider_models.clear();
+                            }
+                            ui.add_sized([CTRL_W - 64.0, 30.0], egui::TextEdit::singleline(&mut p.model).hint_text("model name").margin(vec2(8.0, 6.0)));
+                        });
                     });
+                    if !provider_models.is_empty() {
+                        let list = &*provider_models;
+                        row(ui, "Available models", &format!("{} found", list.len()), |ui| {
+                            egui::ComboBox::from_id_salt("pmodels").selected_text(p.model.clone()).width(CTRL_W).show_ui(ui, |ui| {
+                                for m in list {
+                                    ui.selectable_value(&mut p.model, m.clone(), m);
+                                }
+                            });
+                        });
+                    }
                     row(ui, "API key", "Or %ENV_VAR% to read it from the environment.", |ui| {
                         ui.add_sized([CTRL_W, 30.0], egui::TextEdit::singleline(&mut p.api_key).password(true).margin(vec2(8.0, 6.0)));
                     });
@@ -1002,6 +1051,48 @@ impl App {
                 ]);
             });
         });
+        // A transcription running in a child process: (entry time or "" for a file, result).
+        if let Some((target, rx)) = &self.job {
+            match rx.try_recv() {
+                Ok(r) => {
+                    match (r, target.is_empty()) {
+                        (Ok(t), true) => self.file_result = t,
+                        (Ok(t), false) => {
+                            history::set_text(target, &t);
+                            self.history = history::entries();
+                        }
+                        (Err(e), _) => self.error = format!("Transcription failed: {e}"),
+                    }
+                    self.job = None;
+                }
+                Err(_) => ui.ctx().request_repaint_after(Duration::from_millis(250)),
+            }
+        }
+        let busy = self.job.is_some();
+        let mut start: Option<(String, std::path::PathBuf)> = None;
+        let file_path = &mut self.file_path;
+        let file_result = &self.file_result;
+        card(ui, "Transcribe a file", |ui| {
+            row_wide(ui, "Audio file", "A .wav file, transcribed with the current model and settings.", |ui| {
+                ui.horizontal(|ui| {
+                    let label = if busy { "Working…" } else { "Transcribe" };
+                    let w = ui.available_width() - 110.0;
+                    ui.add_sized([w, 30.0], egui::TextEdit::singleline(file_path).hint_text("C:\\path\\audio.wav").margin(vec2(8.0, 6.0)));
+                    let go = ui.add_enabled_ui(!busy && !file_path.trim().is_empty(), |ui| ui.add_sized([100.0, 30.0], egui::Button::new(label))).inner;
+                    if go.clicked() {
+                        start = Some((String::new(), file_path.trim().trim_matches('"').into()));
+                    }
+                });
+                if !file_result.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(RichText::new(file_result).color(ui.visuals().strong_text_color())).wrap());
+                    });
+                    if ui.small_button("Copy").clicked() {
+                        ui.ctx().copy_text(file_result.clone());
+                    }
+                }
+            });
+        });
         ui.horizontal(|ui| {
             ui.label(RichText::new("RECENT").small().strong().weak());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1047,6 +1138,10 @@ impl App {
                                 ui.ctx().copy_text(text.clone());
                             }
                             if let Some(wav) = history::recording(time) {
+                                let retry = ui.add_enabled(!busy, egui::Button::new("Retry").small());
+                                if retry.on_hover_text("Transcribe the recording again with the current model.").clicked() {
+                                    start = Some((time.clone(), wav.clone()));
+                                }
                                 if ui.small_button("Play").clicked() {
                                     sound::play_file(&wav);
                                 }
@@ -1061,6 +1156,14 @@ impl App {
             history::delete(&t);
             self.history = history::entries();
             self.starred = history::starred();
+        }
+        if let Some((target, wav)) = start {
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(history::transcribe_file(&wav));
+            });
+            self.job = Some((target, rx));
+            self.file_result.clear();
         }
         if let Some((t, on)) = star {
             history::set_starred(&t, on);

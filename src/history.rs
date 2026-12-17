@@ -55,6 +55,35 @@ fn write(entries: &[(String, String)]) {
     let _ = std::fs::write(path(), s);
 }
 
+/// Replaces the text of the entry stamped `time`.
+pub fn set_text(time: &str, text: &str) {
+    let mut e = entries();
+    if let Some(x) = e.iter_mut().find(|(t, _)| t == time) {
+        x.1 = text.to_string();
+        write(&e);
+    }
+}
+
+/// Transcribes a .wav with the current settings in a child `hasty transcribe`,
+/// so the settings panel never loads a model itself.
+pub fn transcribe_file(wav: &std::path::Path) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("transcribe").arg(wav);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        Err(err.lines().last().unwrap_or("transcription failed").to_string())
+    }
+}
+
 fn starred_path() -> PathBuf {
     Config::dir().join("starred.txt")
 }

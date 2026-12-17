@@ -84,7 +84,7 @@ Each row names the hasty key in `config.toml`, so the panel and the text file st
 |---|---|---|---|
 | Enabled | `post_process.enabled` | ✅ | |
 | Provider, base URL, API key, model | `post_process.providers` | ✅ | hasty adds CLI and script providers |
-| Fetch the provider's model list | — | ❌ | hasty takes the model as typed text |
+| Fetch the provider's model list | panel | ✅ | GET `{base_url}/models` |
 | Prompts (add, edit, delete, select) | `post_process.prompts`, `selected_prompt` | ✅ | |
 | Structured output | — | ➖ | hasty reads the reply as plain text |
 
@@ -96,8 +96,8 @@ Each row names the hasty key in `config.toml`, so the panel and the text file st
 | Recording retention | `history.keep_recordings` | ✅ | |
 | Copy, delete, play, open folder | panel | ✅ | |
 | Star an entry so it is never pruned | panel, `starred.txt` | ✅ | Keeps its recording too |
-| Retry a transcription | — | ❌ | Needs the recording kept |
-| Transcribe an audio file | — | ❌ | |
+| Retry a transcription | panel | ✅ | Needs the recording kept |
+| Transcribe an audio file | panel, `hasty transcribe <wav>` | ✅ | .wav only |
 
 ## Advanced and debug
 
@@ -112,4 +112,4 @@ Each row names the hasty key in `config.toml`, so the panel and the text file st
 
 ## Summary
 
-56 of Handy's settings and actions apply to hasty. 42 are done, 2 are partial and 12 are missing.
+56 of Handy's settings and actions apply to hasty. 45 are done, 2 are partial and 9 are missing.
