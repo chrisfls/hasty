@@ -1,4 +1,4 @@
-# lesto settings. lesto reloads this file when you save it.
+# hasty settings. hasty reloads this file when you save it.
 
 [hotkeys]
 # Modifiers: ctrl, shift, alt, win. Keys: a-z, 0-9, f1-f24, space, escape,
@@ -17,10 +17,10 @@ microphone = ""           # part of the device name; "" = Windows default
 [engine]
 # "owner/repo/file.gguf" is looked up in the Hugging Face cache
 # (%USERPROFILE%\.cache\huggingface\hub), where Handy downloads models.
-# An absolute path or a file name in %APPDATA%\lesto\models also works.
+# An absolute path or a file name in %APPDATA%\hasty\models also works.
 model = "handy-computer/cohere-transcribe-2.0-nano-gguf/cohere-transcribe-2.0-nano-Q8_0.gguf"
 accelerator = "gpu"        # "gpu" (Vulkan, falls back to CPU) or "cpu"
-gpu_device = "AMD Radeon"  # part of a device name; `lesto devices` lists them
+gpu_device = "AMD Radeon"  # part of a device name; `hasty devices` lists them
 unload_after_secs = 300    # free the model after 5 idle minutes (0 = never)
 
 [transcription]
@@ -53,7 +53,7 @@ tool = ""
 timeout_secs = 60
 # Sent to the tool on stdin. ${output} becomes the transcript. The tool's
 # stdout replaces the transcript; on error or timeout the raw text is pasted.
-# Tools also get the transcript in the LESTO_TRANSCRIPT environment variable.
+# Tools also get the transcript in the HASTY_TRANSCRIPT environment variable.
 prompt = """
 <transcript>
 ${output}
@@ -87,12 +87,12 @@ command = ["gemini"]
 
 [[post_process.tools]]
 name = "script (pwsh 7)"
-command = ["pwsh", "-NoProfile", "-NonInteractive", "-File", "%APPDATA%\\lesto\\post.ps1"]
+command = ["pwsh", "-NoProfile", "-NonInteractive", "-File", "%APPDATA%\\hasty\\post.ps1"]
 
 [[post_process.tools]]
 name = "script (PowerShell 5)"
-command = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "%APPDATA%\\lesto\\post.ps1"]
+command = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "%APPDATA%\\hasty\\post.ps1"]
 
 [[post_process.tools]]
 name = "script (bash)"
-command = ["bash", "%APPDATA%/lesto/post.sh"]
+command = ["bash", "%APPDATA%/hasty/post.sh"]

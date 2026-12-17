@@ -29,7 +29,7 @@ fn main() {
         log!("config error: {e}; using defaults");
         Config::default()
     });
-    log!("lesto {} starting", env!("CARGO_PKG_VERSION"));
+    log!("hasty {} starting", env!("CARGO_PKG_VERSION"));
     tray::run(cfg);
 }
 
@@ -66,7 +66,7 @@ fn cli(args: &[String]) -> i32 {
         }
         _ => {
             eprintln!(
-                "usage:\n  lesto                 run in the tray\n  lesto devices         list compute devices\n  lesto transcribe <wav> [--post]"
+                "usage:\n  hasty                 run in the tray\n  hasty devices         list compute devices\n  hasty transcribe <wav> [--post]"
             );
             2
         }

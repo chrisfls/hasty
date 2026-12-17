@@ -45,7 +45,7 @@ fn exec(argv: &[String], stdin: &str, transcript: &str, timeout: u64) -> Result<
     let program = resolve(&argv[0]).ok_or_else(|| format!("'{}' not found in PATH", argv[0]))?;
     let mut child = Command::new(&program)
         .args(&argv[1..])
-        .env("LESTO_TRANSCRIPT", transcript)
+        .env("HASTY_TRANSCRIPT", transcript)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

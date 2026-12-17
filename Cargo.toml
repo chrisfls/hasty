@@ -1,5 +1,5 @@
 [package]
-name = "lesto"
+name = "hasty"
 version = "0.1.0"
 edition = "2021"
 description = "Push-to-talk local dictation for Windows with a tiny footprint. A Handy clone without a webview."

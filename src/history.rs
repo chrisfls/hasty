@@ -1,4 +1,4 @@
-//! Last N transcripts in %APPDATA%\lesto\history.txt, newest first.
+//! Last N transcripts in %APPDATA%\hasty\history.txt, newest first.
 //! One entry per line: "<local time>\t<text with \n and \\ escaped>".
 
 use crate::config::Config;

@@ -1,4 +1,4 @@
-# lesto
+# hasty
 
 Push-to-talk local dictation for Windows. A clone of [Handy](https://github.com/cjpais/Handy)
 with no webview and no settings window: a tray icon, a GDI recording pill and a TOML file.
@@ -12,13 +12,13 @@ The model (~500 MB) loads when you start talking and leaves memory after 5 idle 
 - `Ctrl+Shift+Space`: the same, then runs the post-process tool picked in the tray menu.
 - `Escape` while recording: cancel.
 - Tray menu: copy last transcript, pick the post-process tool, unload the model,
-  start with Windows, edit settings (`%APPDATA%\lesto\config.toml`, reloaded on save), open the log.
+  start with Windows, edit settings (`%APPDATA%\hasty\config.toml`, reloaded on save), open the log.
 
 ## Post-processing
 
 Any program that reads a prompt on stdin and prints text works. Presets: `claude -p`,
 `codex exec`, `gemini`, and pwsh 7 / PowerShell 5 / bash scripts. They run with
-`CREATE_NO_WINDOW`, so no console window opens. The transcript is also in `LESTO_TRANSCRIPT`.
+`CREATE_NO_WINDOW`, so no console window opens. The transcript is also in `HASTY_TRANSCRIPT`.
 
 ## Build
 
@@ -30,8 +30,8 @@ prebuilt DLLs, copied from a Handy install, and an import library made from
 
 ```
 cargo build --release
-lesto devices                 # list compute devices
-lesto transcribe a.wav --post # test the engine and post-processing from a shell
+hasty devices                 # list compute devices
+hasty transcribe a.wav --post # test the engine and post-processing from a shell
 ```
 
-Ship `lesto.exe` with the DLLs from `vendor/transcribe/bin` and `assets/silero-vad-v6.2-F32.gguf`.
+Ship `hasty.exe` with the DLLs from `vendor/transcribe/bin` and `assets/silero-vad-v6.2-F32.gguf`.

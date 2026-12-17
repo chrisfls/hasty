@@ -18,7 +18,7 @@ macro_rules! log {
 }
 
 pub fn log_path() -> PathBuf {
-    crate::config::Config::dir().join("lesto.log")
+    crate::config::Config::dir().join("hasty.log")
 }
 
 pub fn log_line(msg: &str) {
@@ -51,17 +51,17 @@ pub fn attach_console() {
     }
 }
 
-/// False when another lesto already runs.
+/// False when another hasty already runs.
 pub fn single_instance() -> bool {
     unsafe {
-        let h = CreateMutexW(None, true, w!("Local\\lesto-single-instance"));
+        let h = CreateMutexW(None, true, w!("Local\\hasty-single-instance"));
         // The handle stays open for the process lifetime on purpose.
         h.is_ok() && GetLastError() != ERROR_ALREADY_EXISTS
     }
 }
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const RUN_VALUE: PCWSTR = w!("lesto");
+const RUN_VALUE: PCWSTR = w!("hasty");
 
 fn run_key(access: windows::Win32::System::Registry::REG_SAM_FLAGS) -> Option<HKEY> {
     let mut key = HKEY::default();

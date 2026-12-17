@@ -1,5 +1,5 @@
-//! Settings live in %APPDATA%\lesto\config.toml. There is no settings window:
-//! the tray menu opens this file, and lesto reloads it when it changes.
+//! Settings live in %APPDATA%\hasty\config.toml. There is no settings window:
+//! the tray menu opens this file, and hasty reloads it when it changes.
 
 use std::path::PathBuf;
 
@@ -129,7 +129,7 @@ impl Config {
 
 impl Config {
     pub fn dir() -> PathBuf {
-        PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("lesto")
+        PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("hasty")
     }
 
     pub fn path() -> PathBuf {

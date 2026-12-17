@@ -104,7 +104,7 @@ pub fn run(cfg: Config) {
 
     let _tray = TrayIconBuilder::new()
         .with_icon(icon())
-        .with_tooltip("lesto — Ctrl+Space para ditar")
+        .with_tooltip("hasty — Ctrl+Space para ditar")
         .with_menu(Box::new(menu))
         .build()
         .expect("tray icon");

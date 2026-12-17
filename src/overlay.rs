@@ -62,15 +62,15 @@ pub fn create() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: hinst.into(),
-            lpszClassName: w!("lesto-overlay"),
+            lpszClassName: w!("hasty-overlay"),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             ..Default::default()
         };
         RegisterClassW(&wc);
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            w!("lesto-overlay"),
-            w!("lesto"),
+            w!("hasty-overlay"),
+            w!("hasty"),
             WS_POPUP,
             0,
             0,

@@ -641,6 +641,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
+name = "hasty"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "cpal",
+ "hound",
+ "serde",
+ "toml 0.9.12+spec-1.1.0",
+ "toml_edit 0.23.10+spec-1.0.0",
+ "transcribe-cpp",
+ "tray-icon",
+ "windows 0.61.3",
+]
+
+[[package]]
 name = "heck"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -738,21 +753,6 @@ dependencies = [
  "bitflags 2.13.2",
  "serde",
  "unicode-segmentation",
-]
-
-[[package]]
-name = "lesto"
-version = "0.1.0"
-dependencies = [
- "arboard",
- "cpal",
- "hound",
- "serde",
- "toml 0.9.12+spec-1.1.0",
- "toml_edit 0.23.10+spec-1.0.0",
- "transcribe-cpp",
- "tray-icon",
- "windows 0.61.3",
 ]
 
 [[package]]
