@@ -13,6 +13,24 @@ The model (~500 MB) loads when you start talking and leaves memory after 5 idle 
 
 See [PARITY.md](PARITY.md) for every Handy setting and where hasty stands.
 
+## Install
+
+In Windows PowerShell 5.1 or PowerShell 7:
+
+```powershell
+irm https://raw.githubusercontent.com/chrisfls/hasty/master/install.ps1 | iex
+```
+
+It installs the newest release into `%LOCALAPPDATA%\Programs\hasty` for the current
+user (no administrator rights), adds it to PATH and the Start menu, and starts hasty.
+Run it again to update. While the repository is private, the plain download fails and
+the script downloads through the GitHub CLI instead (`gh auth login` first); then run
+a local copy of the script, `.\install.ps1`, since `irm` cannot read a private file.
+
+`install.ps1 -Version v0.1.0 -Dir <folder> -Zip <file> -NoPath -NoShortcut -NoStart`
+covers the other cases. `uninstall.ps1` removes everything but your settings,
+history and models in `%APPDATA%\hasty`; `-Purge` deletes those too.
+
 ## Use
 
 - `Ctrl+Space`: tap to start and tap again to stop, or hold to talk.
@@ -49,4 +67,6 @@ hasty devices                 # list compute devices
 hasty transcribe a.wav --post # test the engine and post-processing from a shell
 ```
 
-Ship `hasty.exe` with the DLLs from `vendor/transcribe/bin` and `assets/silero-vad-v6.2-F32.gguf`.
+`.	ools\package.ps1` builds and packs `dist\hasty-v<version>-windows-x64.zip`: `hasty.exe`,
+the DLLs from `vendor/transcribe/bin`, `assets/silero-vad-v6.2-F32.gguf` and the install
+scripts, plus the `.sha256` file that `install.ps1` checks.
