@@ -19,6 +19,7 @@ toml_edit = "0.23"
 hound = "3.5"
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 serde_json = "1.0.157"
+sha2 = "0.10"
 
 [dependencies.windows]
 version = "0.61"

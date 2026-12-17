@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use eframe::egui::{self, vec2, Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Margin, RichText, Sense, Stroke, TextStyle};
 
 use crate::config::{self, Config, Prompt, Provider};
-use crate::{history, hotkey, postprocess, sound, util};
+use crate::{catalog, history, hotkey, postprocess, sound, util};
 
 pub const TITLE: &str = "hasty settings";
 
@@ -87,6 +87,9 @@ struct App {
     mtime: Option<SystemTime>,
     /// When the last change hit the disk, for the "Saved" note.
     saved_at: Option<std::time::Instant>,
+    catalog: Vec<catalog::Entry>,
+    downloads: std::collections::HashMap<String, catalog::Download>,
+    show_all_models: bool,
 }
 
 fn mtime() -> Option<SystemTime> {
@@ -120,6 +123,9 @@ impl App {
             test_rx: None,
             mtime: mtime(),
             saved_at: None,
+            catalog: Vec::new(),
+            downloads: Default::default(),
+            show_all_models: false,
         };
         a.sync_buffers();
         a
@@ -594,6 +600,8 @@ impl App {
                 ]);
             });
         });
+        self.model_catalog(ui);
+        let e = &mut self.cfg.engine;
         let devices = &mut self.devices;
         card(ui, "Acceleration", |ui| {
             row(ui, "Accelerator", "", |ui| {
@@ -618,6 +626,129 @@ impl App {
                 });
             }
         });
+    }
+
+    /// Handy's catalog: download, use and delete models.
+    fn model_catalog(&mut self, ui: &mut egui::Ui) {
+        if self.catalog.is_empty() {
+            self.catalog = catalog::entries();
+        }
+        // Collect finished downloads.
+        let mut finished = Vec::new();
+        for (id, d) in &self.downloads {
+            match d.status() {
+                catalog::Status::Done => finished.push((id.clone(), None)),
+                catalog::Status::Failed(e) => finished.push((id.clone(), Some(e))),
+                _ => {}
+            }
+        }
+        for (id, err) in finished {
+            self.downloads.remove(&id);
+            match err {
+                Some(e) => self.error = format!("Download failed: {e}"),
+                None => self.models = config::available_models(),
+            }
+        }
+        if !self.downloads.is_empty() {
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+        let show_all = self.show_all_models;
+        let entries: Vec<catalog::Entry> = self
+            .catalog
+            .iter()
+            .filter(|m| show_all || m.recommended || m.installed() || self.downloads.contains_key(&m.id))
+            .cloned()
+            .collect();
+        let hidden = self.catalog.len() - entries.len();
+        let mut action: Option<(&'static str, catalog::Entry)> = None;
+        card(ui, "Available models", |ui| {
+            for m in &entries {
+                row_divider(ui);
+                ui.horizontal(|ui| {
+                    ui.set_min_height(54.0);
+                    ui.vertical(|ui| {
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&m.name).strong());
+                            if m.recommended {
+                                ui.label(RichText::new("Recommended").small().color(ui.visuals().selection.bg_fill));
+                            }
+                        });
+                        let mut tags = vec![catalog::human_size(m.size)];
+                        tags.push(match m.languages.len() {
+                            0 => "any language".into(),
+                            1 => m.languages[0].to_uppercase(),
+                            n => format!("{n} languages"),
+                        });
+                        if m.caps.translate {
+                            tags.push("translates".into());
+                        }
+                        if m.caps.streaming {
+                            tags.push("streaming".into());
+                        }
+                        ui.label(RichText::new(tags.join("  ·  ")).small().color(hint_color(ui)));
+                        if !m.description.is_empty() {
+                            ui.add(egui::Label::new(RichText::new(&m.description).small().color(hint_color(ui))).wrap());
+                        }
+                        ui.add_space(6.0);
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if let Some(d) = self.downloads.get(&m.id) {
+                            if ui.button("Cancel").clicked() {
+                                action = Some(("cancel", m.clone()));
+                            }
+                            let frac = if d.total > 0 { d.received() as f32 / d.total as f32 } else { 0.0 };
+                            let text = if d.status() == catalog::Status::Verifying {
+                                "Verifying…".to_string()
+                            } else {
+                                format!("{:.0}%", frac * 100.0)
+                            };
+                            ui.add(egui::ProgressBar::new(frac.min(1.0)).desired_width(120.0).text(text));
+                        } else if m.installed() {
+                            if !m.in_hf_cache_only() && danger_button(ui, "Delete") {
+                                action = Some(("delete", m.clone()));
+                            }
+                            if m.is_selected(&self.cfg.engine.model) {
+                                ui.label(RichText::new("In use").color(Color32::from_rgb(80, 170, 90)));
+                            } else if ui.button("Use").clicked() {
+                                action = Some(("use", m.clone()));
+                            }
+                        } else if ui.button(format!("Download")).clicked() {
+                            action = Some(("download", m.clone()));
+                        }
+                    });
+                });
+            }
+            row_divider(ui);
+            ui.horizontal(|ui| {
+                ui.set_min_height(38.0);
+                let label = if show_all { "Show fewer".to_string() } else { format!("Show all {} models", hidden + entries.len()) };
+                if ui.button(label).clicked() {
+                    self.show_all_models = !show_all;
+                }
+                ui.label(RichText::new("Catalog from Handy. Files go to the models folder.").small().color(hint_color(ui)));
+            });
+        });
+        if let Some((what, m)) = action {
+            match what {
+                "download" => {
+                    self.downloads.insert(m.id.clone(), catalog::Download::start(&m));
+                }
+                "cancel" => {
+                    if let Some(d) = self.downloads.remove(&m.id) {
+                        d.cancel();
+                    }
+                }
+                "use" => self.cfg.engine.model = m.config_value(),
+                "delete" => {
+                    if let Err(e) = catalog::delete(&m) {
+                        self.error = format!("Cannot delete: {e}");
+                    }
+                    self.models = config::available_models();
+                }
+                _ => {}
+            }
+        }
     }
 
     fn page_transcription(&mut self, ui: &mut egui::Ui) {

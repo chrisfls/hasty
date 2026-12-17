@@ -48,7 +48,7 @@ Each row names the hasty key in `config.toml`, so the panel and the text file st
 | Handy | hasty | Status | Notes |
 |---|---|---|---|
 | Selected model | `engine.model` | ✅ | |
-| Download, delete, and browse the model catalog | — | ❌ | hasty only uses models already on disk |
+| Download, delete, and browse the model catalog | panel, `hasty models`, `hasty download <id>` | ✅ | Handy's catalog, recommended picks first; sha256 checked |
 | Accelerator (auto / GPU / CPU) | `engine.accelerator` | ✅ | |
 | GPU device | `engine.gpu_device` | ✅ | |
 | Unload timeout | `engine.unload_after` | ✅ | |
@@ -112,4 +112,4 @@ Each row names the hasty key in `config.toml`, so the panel and the text file st
 
 ## Summary
 
-56 of Handy's settings and actions apply to hasty. 37 are done, 2 are partial and 17 are missing.
+56 of Handy's settings and actions apply to hasty. 38 are done, 2 are partial and 16 are missing.

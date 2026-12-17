@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod catalog;
 mod config;
 mod custom_words;
 mod engine;
@@ -44,6 +45,34 @@ fn main() {
 
 fn cli(args: &[String]) -> i32 {
     match args[0].as_str() {
+        "models" => {
+            for m in catalog::entries() {
+                let mark = if m.installed() { "*" } else { " " };
+                println!("{mark} {:<40} {:>9}  {}", m.id, catalog::human_size(m.size), m.name);
+            }
+            0
+        }
+        "download" if args.len() >= 2 => {
+            let Some(m) = catalog::entries().into_iter().find(|m| m.id == args[1]) else {
+                eprintln!("unknown model {}; see `hasty models`", args[1]);
+                return 1;
+            };
+            let d = catalog::Download::start(&m);
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                match d.status() {
+                    catalog::Status::Done => {
+                        println!("saved {}", m.own_path().display());
+                        return 0;
+                    }
+                    catalog::Status::Failed(e) => {
+                        eprintln!("{e}");
+                        return 1;
+                    }
+                    _ => eprint!("\r{} / {}   ", catalog::human_size(d.received()), catalog::human_size(m.size)),
+                }
+            }
+        }
         "devices" => {
             engine::list_devices();
             0
@@ -75,7 +104,7 @@ fn cli(args: &[String]) -> i32 {
         }
         _ => {
             eprintln!(
-                "usage:\n  hasty                 run in the tray\n  hasty devices         list compute devices\n  hasty transcribe <wav> [--post]"
+                "usage:\n  hasty                 run in the tray\n  hasty devices         list compute devices\n  hasty models          list the model catalog (* = on disk)\n  hasty download <id>   download a model from the catalog\n  hasty transcribe <wav> [--post]"
             );
             2
         }
