@@ -4,12 +4,12 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use crate::audio::{self, Recording};
+use crate::audio::{self, Mic};
 use crate::config::Config;
 use crate::engine::Engine;
 use crate::hotkey::{Action, KeyEvent, RECORDING};
 use crate::overlay::{self, State};
-use crate::{history, log, output, postprocess, sound, text};
+use crate::{history, log, mute, output, postprocess, sound, text};
 
 pub enum Msg {
     Key(KeyEvent),
@@ -18,7 +18,6 @@ pub enum Msg {
 }
 
 struct Active {
-    rec: Recording,
     action: Action,
     since: Instant,
     /// Tapped: keeps recording until the next press.
@@ -28,12 +27,15 @@ struct Active {
 pub fn run(mut cfg: Config, rx: Receiver<Msg>) {
     let mut engine = Engine::new();
     let mut active: Option<Active> = None;
+    // Open only while recording, unless audio.always_on.
+    let mut mic: Option<Mic> = None;
+    sync_mic(&cfg, &mut mic, false);
     loop {
         let msg = match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(m) => m,
             Err(RecvTimeoutError::Timeout) => {
-                let idle = cfg.engine.unload_after_secs;
-                if idle > 0 && active.is_none() && engine.is_loaded() && engine.last_used.elapsed().as_secs() >= idle {
+                let idle = cfg.unload_after_secs();
+                if idle.is_some_and(|i| active.is_none() && engine.is_loaded() && engine.last_used.elapsed().as_secs() >= i) {
                     engine.unload();
                 }
                 continue;
@@ -42,41 +44,60 @@ pub fn run(mut cfg: Config, rx: Receiver<Msg>) {
         };
         match msg {
             Msg::Reload(c) => {
+                let engine_changed = c.engine != cfg.engine;
                 cfg = c;
                 overlay::set_position(cfg.feedback.overlay_position == "bottom");
-                engine.unload(); // model or device may have changed
+                if engine_changed {
+                    engine.unload();
+                }
+                if active.is_none() {
+                    sync_mic(&cfg, &mut mic, false);
+                }
             }
             Msg::UnloadNow => engine.unload(),
             Msg::Key(KeyEvent::Cancel) => {
-                if let Some(a) = active.take() {
-                    drop(a.rec.finish());
+                if active.take().is_some() {
+                    if let Some(m) = &mic {
+                        drop(m.take());
+                    }
                     stopped(&cfg);
+                    sync_mic(&cfg, &mut mic, false);
                     log!("recording cancelled");
                 }
             }
             Msg::Key(KeyEvent::Down(action, at)) => match &mut active {
                 None => {
-                    match audio::start(&cfg.audio.microphone) {
-                        Ok(rec) => {
-                            RECORDING.store(true, Ordering::Relaxed);
+                    if action == Action::PostProcess && !cfg.post_process.enabled {
+                        continue;
+                    }
+                    sync_mic(&cfg, &mut mic, true);
+                    match &mic {
+                        Some(m) => {
                             if cfg.feedback.sounds {
-                                sound::start();
+                                sound::start(&cfg.feedback);
                             }
-                            if cfg.feedback.overlay {
+                            if cfg.audio.mute_while_recording {
+                                // Let the start cue play first.
+                                std::thread::sleep(Duration::from_millis(if cfg.feedback.sounds { 250 } else { 0 }));
+                                mute::mute();
+                            }
+                            m.arm();
+                            RECORDING.store(true, Ordering::Relaxed);
+                            if overlay_on(&cfg) {
                                 overlay::set(State::Recording);
                             }
-                            active = Some(Active { rec, action, since: at, latched: cfg.hotkeys.mode == "toggle" });
+                            active = Some(Active { action, since: at, latched: cfg.hotkeys.mode == "toggle" });
                             // Load while the user speaks.
                             if let Err(e) = engine.load(&cfg) {
                                 log!("{e}");
                             }
                         }
-                        Err(e) => log!("cannot record: {e}"),
+                        None => log!("cannot record: no microphone"),
                     }
                 }
                 Some(a) if a.latched => {
                     let a = active.take().unwrap();
-                    finish(&cfg, &mut engine, a);
+                    finish(&cfg, &mut engine, &mut mic, a);
                     drain_keys(&rx, &mut cfg);
                 }
                 Some(_) => {}
@@ -90,7 +111,7 @@ pub fn run(mut cfg: Config, rx: Receiver<Msg>) {
                     let hold = cfg.hotkeys.mode == "hold" || held >= cfg.hotkeys.hold_threshold_ms;
                     if hold {
                         let a = active.take().unwrap();
-                        finish(&cfg, &mut engine, a);
+                        finish(&cfg, &mut engine, &mut mic, a);
                         drain_keys(&rx, &mut cfg);
                     } else {
                         a.latched = true;
@@ -101,17 +122,44 @@ pub fn run(mut cfg: Config, rx: Receiver<Msg>) {
     }
 }
 
-fn stopped(cfg: &Config) {
-    RECORDING.store(false, Ordering::Relaxed);
-    if cfg.feedback.sounds {
-        sound::stop();
+fn overlay_on(cfg: &Config) -> bool {
+    cfg.feedback.overlay_position != "none"
+}
+
+/// Opens the mic when needed (recording, or always_on) and closes it otherwise.
+fn sync_mic(cfg: &Config, mic: &mut Option<Mic>, recording: bool) {
+    let want = recording || cfg.audio.always_on;
+    if mic.as_ref().is_some_and(|m| m.device != cfg.audio.microphone) {
+        *mic = None;
+    }
+    if want && mic.is_none() {
+        match audio::open(&cfg.audio.microphone) {
+            Ok(m) => *mic = Some(m),
+            Err(e) => log!("cannot open microphone: {e}"),
+        }
+    } else if !want {
+        *mic = None;
     }
 }
 
-fn finish(cfg: &Config, engine: &mut Engine, a: Active) {
-    let pcm = a.rec.finish();
+fn stopped(cfg: &Config) {
+    RECORDING.store(false, Ordering::Relaxed);
+    if cfg.audio.mute_while_recording {
+        mute::restore();
+    }
+    if cfg.feedback.sounds {
+        sound::stop(&cfg.feedback);
+    }
+}
+
+fn finish(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>, a: Active) {
+    if cfg.audio.extra_buffer_ms > 0 {
+        std::thread::sleep(Duration::from_millis(cfg.audio.extra_buffer_ms));
+    }
+    let pcm = mic.as_ref().map(|m| m.take()).unwrap_or_default();
+    sync_mic(cfg, mic, false);
     stopped(cfg);
-    if cfg.feedback.overlay {
+    if overlay_on(cfg) {
         overlay::set(State::Transcribing);
     }
     let result = engine.transcribe(cfg, &pcm);
@@ -122,16 +170,19 @@ fn finish(cfg: &Config, engine: &mut Engine, a: Active) {
             String::new()
         }
     };
-    if a.action == Action::PostProcess && !cfg.post_process.tool.is_empty() && !out.is_empty() {
-        if cfg.feedback.overlay {
+    if a.action == Action::PostProcess && cfg.post_process.enabled && !out.is_empty() {
+        if overlay_on(cfg) {
             overlay::set(State::PostProcessing);
         }
         out = postprocess::run(cfg, &out);
     }
     overlay::set(State::Hidden);
     if !out.is_empty() {
-        history::push(cfg.history.limit, &out);
+        history::push(&cfg.history, &out, &pcm);
         output::deliver(cfg, &out);
+    }
+    if cfg.unload_after_secs() == Some(0) {
+        engine.unload();
     }
 }
 

@@ -14,9 +14,11 @@ cpal = "0.16"
 arboard = { version = "3", default-features = false }
 tray-icon = { version = "0.21", default-features = false }
 serde = { version = "1", features = ["derive"] }
-toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
+toml = { version = "0.9", default-features = false, features = ["parse", "display", "serde", "std"] }
 toml_edit = "0.23"
 hound = "3.5"
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+serde_json = "1.0.157"
 
 [dependencies.windows]
 version = "0.61"
@@ -24,6 +26,10 @@ features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Media_Audio",
+  "Win32_Media_Audio_Endpoints",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
   "Win32_Security",
   "Win32_System_Console",
   "Win32_System_LibraryLoader",

@@ -133,6 +133,7 @@ impl Engine {
         let opts = RunOptions {
             language: cfg.language(),
             vocabulary: cfg.transcription.custom_words.clone(),
+            target_language: cfg.transcription.translate_to_english.then(|| "en".to_string()),
             ..Default::default()
         };
         let mut text = String::new();
@@ -181,6 +182,7 @@ fn group(pcm: &[f32], regions: &[(usize, usize)]) -> Vec<Vec<f32>> {
 fn pick_device(cfg: &Config) -> (Backend, Option<transcribe_cpp::Device>) {
     match cfg.engine.accelerator.as_str() {
         "cpu" => (Backend::Cpu, None),
+        "auto" if cfg.engine.gpu_device.is_empty() => (Backend::Auto, None),
         _ => {
             let want = cfg.engine.gpu_device.to_lowercase();
             let dev = if want.is_empty() {
@@ -196,10 +198,15 @@ fn pick_device(cfg: &Config) -> (Backend, Option<transcribe_cpp::Device>) {
 }
 
 pub fn list_devices() {
-    init_backends();
-    for d in transcribe_cpp::devices() {
-        println!("{:<10} {:?}  {}", d.name, d.device_type, d.description);
+    for (name, desc) in devices() {
+        println!("{name:<10} {desc}");
     }
+}
+
+/// (name, description) of every compute device.
+pub fn devices() -> Vec<(String, String)> {
+    init_backends();
+    transcribe_cpp::devices().into_iter().map(|d| (d.name, d.description)).collect()
 }
 
 pub fn exe_dir() -> PathBuf {

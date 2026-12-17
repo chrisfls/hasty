@@ -64,33 +64,41 @@ pub fn run(cfg: Config) {
     hotkey::install(ktx);
 
     let main_tid = unsafe { GetCurrentThreadId() };
+    util::set_log_level(&cfg.app.log_level);
     watch_config(tx.clone(), main_tid);
 
     // Menu.
     let menu = Menu::new();
-    let copy_last = MenuItem::new("Copiar última transcrição", true, None);
-    let pp = Submenu::new("Pós-processamento (Ctrl+Shift+Space)", true);
+    let copy_last = MenuItem::new("Copy last transcript", true, None);
+    let pp = Submenu::new("Post-processing", true);
     let mut pp_items: Vec<(String, CheckMenuItem)> = Vec::new();
     let rebuild_pp = |pp: &Submenu, items: &mut Vec<(String, CheckMenuItem)>, cfg: &Config| {
         for (_, it) in items.drain(..) {
             let _ = pp.remove(&it);
         }
         let mut names = vec![String::new()];
-        names.extend(cfg.post_process.tools.iter().map(|t| t.name.clone()));
+        names.extend(cfg.post_process.providers.iter().map(|t| t.name.clone()));
         for name in names {
-            let label = if name.is_empty() { "Desligado".to_string() } else { name.clone() };
-            let it = CheckMenuItem::new(label, true, name == cfg.post_process.tool, None);
+            let label = if name.is_empty() { "Off".to_string() } else { name.clone() };
+            let on = if name.is_empty() {
+                !cfg.post_process.enabled
+            } else {
+                cfg.post_process.enabled && name == cfg.post_process.provider
+            };
+            let it = CheckMenuItem::new(label, true, on, None);
             let _ = pp.append(&it);
             items.push((name, it));
         }
     };
     rebuild_pp(&pp, &mut pp_items, &cfg);
-    let unload = MenuItem::new("Descarregar modelo agora", true, None);
-    let autostart = CheckMenuItem::new("Iniciar com o Windows", true, util::autostart_enabled(), None);
-    let edit = MenuItem::new("Editar configurações…", true, None);
-    let open_log = MenuItem::new("Abrir log", true, None);
-    let quit = MenuItem::new("Sair", true, None);
+    let settings = MenuItem::new("Settings…", true, None);
+    let unload = MenuItem::new("Unload model now", true, None);
+    let autostart = CheckMenuItem::new("Start with Windows", true, util::autostart_enabled(), None);
+    let edit = MenuItem::new("Edit config file…", true, None);
+    let open_log = MenuItem::new("Open log", true, None);
+    let quit = MenuItem::new("Quit", true, None);
     let _ = menu.append_items(&[
+        &settings,
         &copy_last,
         &pp,
         &PredefinedMenuItem::separator(),
@@ -102,12 +110,17 @@ pub fn run(cfg: Config) {
         &quit,
     ]);
 
-    let _tray = TrayIconBuilder::new()
-        .with_icon(icon())
-        .with_tooltip("hasty — Ctrl+Space para ditar")
-        .with_menu(Box::new(menu))
-        .build()
-        .expect("tray icon");
+    let tooltip = format!("hasty — {} to dictate", cfg.hotkeys.transcribe);
+    let make_tray = |menu: &Menu| {
+        TrayIconBuilder::new()
+            .with_icon(icon())
+            .with_tooltip(&tooltip)
+            .with_menu(Box::new(menu.clone()))
+            .build()
+            .map_err(|e| log!("tray icon: {e}"))
+            .ok()
+    };
+    let mut tray = if cfg.app.show_tray_icon { make_tray(&menu) } else { None };
 
     let (mtx, mrx) = mpsc::channel::<MenuEvent>();
     MenuEvent::set_event_handler(Some(move |e| {
@@ -124,11 +137,19 @@ pub fn run(cfg: Config) {
             if msg.hwnd.is_invalid() && msg.message == WM_CONFIG_CHANGED {
                 if let Ok(c) = Config::load() {
                     rebuild_pp(&pp, &mut pp_items, &c);
+                    autostart.set_checked(util::autostart_enabled());
+                    if c.app.show_tray_icon && tray.is_none() {
+                        tray = make_tray(&menu);
+                    } else if !c.app.show_tray_icon {
+                        tray = None;
+                    }
                 }
             }
             while let Ok(e) = mrx.try_recv() {
                 let id = e.id;
-                if id == *copy_last.id() {
+                if id == *settings.id() {
+                    util::launch_settings();
+                } else if id == *copy_last.id() {
                     if let Some((_, t)) = history::entries().into_iter().next() {
                         if let Ok(mut cb) = arboard::Clipboard::new() {
                             let _ = cb.set_text(t);
@@ -139,13 +160,13 @@ pub fn run(cfg: Config) {
                 } else if id == *autostart.id() {
                     util::set_autostart(autostart.is_checked());
                 } else if id == *edit.id() {
-                    open(&Config::path());
+                    util::open_path(&Config::path());
                 } else if id == *open_log.id() {
-                    open(&util::log_path());
+                    util::open_path(&util::log_path());
                 } else if id == *quit.id() {
                     PostQuitMessage(0);
                 } else if let Some((name, _)) = pp_items.iter().find(|(_, it)| *it.id() == id) {
-                    if let Err(e) = Config::set("post_process", "tool", name) {
+                    if let Err(e) = set_provider(name) {
                         log!("cannot save config: {e}");
                     }
                     for (n, it) in &pp_items {
@@ -159,9 +180,15 @@ pub fn run(cfg: Config) {
     }
 }
 
-fn open(path: &std::path::Path) {
-    use std::os::windows::process::CommandExt;
-    let _ = std::process::Command::new("explorer").arg(path).creation_flags(0x0800_0000).spawn();
+/// "" turns post-processing off; a name enables it with that provider.
+fn set_provider(name: &str) -> Result<(), String> {
+    let old = Config::load()?;
+    let mut c = old.clone();
+    c.post_process.enabled = !name.is_empty();
+    if !name.is_empty() {
+        c.post_process.provider = name.to_string();
+    }
+    c.save_over(&old)
 }
 
 /// Polls the config file's mtime; on change, reloads hotkeys, the worker and
@@ -179,6 +206,7 @@ fn watch_config(tx: Sender<Msg>, main_tid: u32) {
             last = now;
             match Config::load() {
                 Ok(c) => {
+                    util::set_log_level(&c.app.log_level);
                     if let Err(e) = hotkey::set_bindings(&c.hotkeys) {
                         log!("hotkeys: {e}");
                     }

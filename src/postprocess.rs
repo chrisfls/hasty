@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::config::Config;
+use crate::config::{Config, Provider};
 use crate::log;
 use crate::util::expand_env;
 
@@ -17,27 +17,72 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Returns the processed text, or `text` unchanged on any failure.
 pub fn run(cfg: &Config, text: &str) -> String {
     let pp = &cfg.post_process;
-    let Some(tool) = pp.tools.iter().find(|t| t.name == pp.tool) else {
+    let Some(p) = pp.providers.iter().find(|t| t.name == pp.provider) else {
         return text.to_string();
     };
-    if text.trim().is_empty() || tool.command.is_empty() {
+    if text.trim().is_empty() {
         return text.to_string();
     }
     let t = Instant::now();
-    match exec(&tool.command, &pp.prompt.replace("${output}", text), text, pp.timeout_secs) {
+    let prompt = cfg.prompt().replace("${output}", text);
+    let r = match p.kind.as_str() {
+        "openai" | "anthropic" => http(p, &prompt, pp.timeout_secs),
+        _ if p.command.is_empty() => Err("empty command".into()),
+        _ => exec(&p.command, &prompt, text, pp.timeout_secs),
+    };
+    match r {
         Ok(out) if !out.trim().is_empty() => {
-            log!("post-process '{}' took {} ms", tool.name, t.elapsed().as_millis());
+            log!("post-process '{}' took {} ms", p.name, t.elapsed().as_millis());
             out.trim().to_string()
         }
         Ok(_) => {
-            log!("post-process '{}' printed nothing; keeping the transcript", tool.name);
+            log!("post-process '{}' printed nothing; keeping the transcript", p.name);
             text.to_string()
         }
         Err(e) => {
-            log!("post-process '{}' failed: {e}", tool.name);
+            log!("post-process '{}' failed: {e}", p.name);
             text.to_string()
         }
     }
+}
+
+/// Chat request to an OpenAI-compatible or Anthropic API through curl, which
+/// ships with Windows 10+, macOS and Linux; no HTTP/TLS stack in hasty.
+fn http(p: &Provider, prompt: &str, timeout: u64) -> Result<String, String> {
+    let base = p.base_url.trim_end_matches('/');
+    let key = expand_env(&p.api_key);
+    let anthropic = p.kind == "anthropic";
+    let (url, body) = if anthropic {
+        (
+            format!("{base}/messages"),
+            serde_json::json!({"model": p.model, "max_tokens": 4096,
+                "messages": [{"role": "user", "content": prompt}]}),
+        )
+    } else {
+        (
+            format!("{base}/chat/completions"),
+            serde_json::json!({"model": p.model, "messages": [{"role": "user", "content": prompt}]}),
+        )
+    };
+    let mut argv: Vec<String> = ["curl", "-sS", "--fail-with-body", "-X", "POST", "-H", "content-type: application/json", "--data-binary", "@-"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let mut hdr = |h: String| {
+        argv.push("-H".into());
+        argv.push(h);
+    };
+    if anthropic {
+        hdr(format!("x-api-key: {key}"));
+        hdr("anthropic-version: 2023-06-01".into());
+    } else if !key.is_empty() {
+        hdr(format!("authorization: Bearer {key}"));
+    }
+    argv.push(url);
+    let out = exec(&argv, &body.to_string(), "", timeout)?;
+    let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| format!("bad response: {e}"))?;
+    let text = if anthropic { &v["content"][0]["text"] } else { &v["choices"][0]["message"]["content"] };
+    text.as_str().map(String::from).ok_or_else(|| format!("unexpected response: {out}"))
 }
 
 fn exec(argv: &[String], stdin: &str, transcript: &str, timeout: u64) -> Result<String, String> {

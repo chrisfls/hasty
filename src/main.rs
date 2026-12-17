@@ -2,12 +2,15 @@
 
 mod audio;
 mod config;
+mod custom_words;
 mod engine;
 mod history;
 mod hotkey;
+mod mute;
 mod output;
 mod overlay;
 mod postprocess;
+mod settings;
 mod sound;
 mod text;
 mod tray;
@@ -18,11 +21,17 @@ use config::Config;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("settings") {
+        settings::run();
+        return;
+    }
     if !args.is_empty() {
         util::attach_console();
         std::process::exit(cli(&args));
     }
     if !util::single_instance() {
+        // Already running (maybe with the tray icon hidden): open the settings.
+        util::launch_settings();
         return;
     }
     let cfg = Config::load().unwrap_or_else(|e| {

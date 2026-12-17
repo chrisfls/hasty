@@ -1,5 +1,5 @@
-//! Puts text into the focused app: clipboard + synthetic paste, then the
-//! previous clipboard text goes back.
+//! Puts text into the focused app: clipboard + synthetic paste, typing, or
+//! an external script.
 
 use std::time::{Duration, Instant};
 
@@ -64,38 +64,74 @@ fn wait_for_modifiers() {
     }
 }
 
+fn run_script(script: &str, text: &str) {
+    use std::os::windows::process::CommandExt;
+    let path = crate::util::expand_env(script);
+    let r = std::process::Command::new(&path)
+        .arg(text)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(0x0800_0000)
+        .status();
+    match r {
+        Ok(s) if s.success() => {}
+        Ok(s) => log!("paste script {path} exited with {s}"),
+        Err(e) => log!("paste script {path}: {e}"),
+    }
+}
+
 pub fn deliver(cfg: &Config, text: &str) {
     if text.is_empty() {
         return;
     }
     let o = &cfg.output;
     wait_for_modifiers();
-    let delay = Duration::from_millis(o.paste_delay_ms);
-    if o.paste_method == "type" {
-        type_text(text);
-    } else if o.paste_method != "none" {
-        let mut cb = match arboard::Clipboard::new() {
-            Ok(c) => c,
-            Err(e) => return log!("clipboard: {e}"),
-        };
-        let previous = if o.restore_clipboard { cb.get_text().ok() } else { None };
-        if let Err(e) = cb.set_text(text) {
-            return log!("clipboard: {e}");
+    let before = Duration::from_millis(o.paste_delay_ms);
+    let after = Duration::from_millis(o.paste_delay_after_ms);
+    let keep_clipboard = o.clipboard != "copy";
+    match o.paste_method.as_str() {
+        "direct" | "type" => type_text(text),
+        "external_script" => run_script(&o.script, text),
+        "none" => {
+            if !keep_clipboard {
+                set_clipboard(text);
+            }
         }
-        std::thread::sleep(delay);
-        match o.paste_method.as_str() {
-            "shift_insert" => chord(&[VK_SHIFT], VK_INSERT),
-            "ctrl_shift_v" => chord(&[VK_CONTROL, VK_SHIFT], VK_V),
-            _ => chord(&[VK_CONTROL], VK_V),
-        }
-        if let Some(prev) = previous {
-            // The target app reads the clipboard asynchronously; give it time.
-            std::thread::sleep(delay.max(Duration::from_millis(150)));
-            let _ = cb.set_text(prev);
+        m => {
+            let mut cb = match arboard::Clipboard::new() {
+                Ok(c) => c,
+                Err(e) => return log!("clipboard: {e}"),
+            };
+            let previous = if keep_clipboard { cb.get_text().ok() } else { None };
+            if let Err(e) = cb.set_text(text) {
+                return log!("clipboard: {e}");
+            }
+            std::thread::sleep(before);
+            match m {
+                "shift_insert" => chord(&[VK_SHIFT], VK_INSERT),
+                "ctrl_shift_v" => chord(&[VK_CONTROL, VK_SHIFT], VK_V),
+                _ => chord(&[VK_CONTROL], VK_V),
+            }
+            if let Some(prev) = previous {
+                // The target app reads the clipboard asynchronously; give it time.
+                std::thread::sleep(after);
+                let _ = cb.set_text(prev);
+            }
         }
     }
     if o.auto_submit {
-        std::thread::sleep(delay);
-        chord(&[], VK_RETURN);
+        std::thread::sleep(before);
+        match o.auto_submit_key.as_str() {
+            "ctrl_enter" => chord(&[VK_CONTROL], VK_RETURN),
+            "shift_enter" => chord(&[VK_SHIFT], VK_RETURN),
+            _ => chord(&[], VK_RETURN),
+        }
+    }
+}
+
+fn set_clipboard(text: &str) {
+    if let Ok(mut cb) = arboard::Clipboard::new() {
+        let _ = cb.set_text(text);
     }
 }

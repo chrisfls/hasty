@@ -1,7 +1,8 @@
-//! Microphone capture. The stream exists only while recording, so the mic
-//! indicator stays off and no audio thread runs while idle.
+//! Microphone capture. Unless `audio.always_on` is set, the stream exists only
+//! while recording, so the mic indicator stays off and no audio thread runs
+//! while idle.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -15,13 +16,24 @@ pub fn level() -> f32 {
     f32::from_bits(LEVEL.load(Ordering::Relaxed))
 }
 
-pub struct Recording {
-    stream: cpal::Stream,
+/// An open microphone. While `armed`, samples accumulate in `buf`.
+pub struct Mic {
+    _stream: cpal::Stream,
     buf: Arc<Mutex<Vec<f32>>>,
+    armed: Arc<AtomicBool>,
     rate: u32,
+    pub device: String,
 }
 
-pub fn start(device_name: &str) -> Result<Recording, String> {
+/// Input device names, for the settings panel.
+pub fn input_devices() -> Vec<String> {
+    cpal::default_host()
+        .input_devices()
+        .map(|it| it.filter_map(|d| d.name().ok()).collect())
+        .unwrap_or_default()
+}
+
+pub fn open(device_name: &str) -> Result<Mic, String> {
     let host = cpal::default_host();
     let device = if device_name.is_empty() {
         host.default_input_device()
@@ -36,9 +48,14 @@ pub fn start(device_name: &str) -> Result<Recording, String> {
     let rate = config.sample_rate().0;
     let channels = config.channels() as usize;
     let buf = Arc::new(Mutex::new(Vec::<f32>::with_capacity(rate as usize * 30)));
+    let armed = Arc::new(AtomicBool::new(false));
 
     let sink = buf.clone();
+    let on = armed.clone();
     let push = move |mono: &mut dyn Iterator<Item = f32>| {
+        if !on.load(Ordering::Relaxed) {
+            return;
+        }
         let mut b = sink.lock().unwrap();
         let start = b.len();
         b.extend(mono);
@@ -70,13 +87,18 @@ pub fn start(device_name: &str) -> Result<Recording, String> {
     }
     .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
-    Ok(Recording { stream, buf, rate })
+    Ok(Mic { _stream: stream, buf, armed, rate, device: device_name.to_string() })
 }
 
-impl Recording {
-    /// Stops the mic and returns 16 kHz mono PCM.
-    pub fn finish(self) -> Vec<f32> {
-        drop(self.stream);
+impl Mic {
+    pub fn arm(&self) {
+        self.buf.lock().unwrap().clear();
+        self.armed.store(true, Ordering::Relaxed);
+    }
+
+    /// Stops collecting and returns 16 kHz mono PCM.
+    pub fn take(&self) -> Vec<f32> {
+        self.armed.store(false, Ordering::Relaxed);
         LEVEL.store(0, Ordering::Relaxed);
         let pcm = std::mem::take(&mut *self.buf.lock().unwrap());
         resample(&pcm, self.rate as usize, SAMPLE_RATE)

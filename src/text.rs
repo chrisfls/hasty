@@ -11,8 +11,12 @@ const FILLERS: &[&str] = &[
 
 pub fn clean(text: &str, cfg: &Config) -> String {
     let mut s = text.trim().to_string();
-    if cfg.transcription.remove_filler_words {
-        s = remove_fillers(&s);
+    let t = &cfg.transcription;
+    if !t.custom_words.is_empty() {
+        s = crate::custom_words::apply_custom_words(&s, &t.custom_words, t.word_correction_threshold);
+    }
+    if t.remove_filler_words {
+        s = remove_fillers(&s, &t.custom_filler_words);
     }
     if cfg.transcription.append_trailing_space && !s.is_empty() {
         s.push(' ');
@@ -24,7 +28,7 @@ fn core(word: &str) -> &str {
     word.trim_matches(|c: char| !c.is_alphanumeric())
 }
 
-fn remove_fillers(text: &str) -> String {
+fn remove_fillers(text: &str, extra: &[String]) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut capital_owed = false;
     let words: Vec<&str> = text.split_whitespace().collect();
@@ -32,7 +36,8 @@ fn remove_fillers(text: &str) -> String {
     while i < words.len() {
         let w = words[i];
         let c = core(w);
-        if !c.is_empty() && FILLERS.iter().any(|f| f.eq_ignore_ascii_case(c) || c.to_lowercase() == *f) {
+        let lc = c.to_lowercase();
+        if !c.is_empty() && (FILLERS.iter().any(|f| lc == *f) || extra.iter().any(|f| f.to_lowercase() == lc)) {
             let opens = out.last().map_or(true, |p| p.ends_with(['.', '!', '?', '…']));
             capital_owed |= opens && c.starts_with(char::is_uppercase);
             // Keep sentence-ending punctuation the filler carried.
@@ -71,8 +76,8 @@ mod tests {
 
     #[test]
     fn drops_fillers_and_restores_capital() {
-        assert_eq!(remove_fillers("Uhm, so I think"), "So I think");
-        assert_eq!(remove_fillers("isso é um teste hmm."), "isso é um teste.");
-        assert_eq!(remove_fillers("I I I I went"), "I went");
+        assert_eq!(remove_fillers("Uhm, so I think", &[]), "So I think");
+        assert_eq!(remove_fillers("isso é um teste hmm.", &[]), "isso é um teste.");
+        assert_eq!(remove_fillers("I I I I went", &["né".into()]), "I went");
     }
 }

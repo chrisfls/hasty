@@ -181,7 +181,7 @@ fn handle(vk: u32, msg: u32) -> bool {
     let b = BINDINGS.read().unwrap();
     let m = mods_now();
     let now = Combo { mods: m, vk };
-    if now == b.transcribe || now == b.post {
+    if (now == b.transcribe || now == b.post) && !settings_focused() {
         let action = if now == b.post { Action::PostProcess } else { Action::Transcribe };
         *held = Some((vk, action));
         send(KeyEvent::Down(action, Instant::now()));
@@ -192,4 +192,18 @@ fn handle(vk: u32, msg: u32) -> bool {
         return true;
     }
     false
+}
+
+/// True while the settings panel has focus, so you can record a new hotkey
+/// there instead of starting a recording.
+fn settings_focused() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
+    let mut buf = [0u16; 32];
+    let n = unsafe { GetWindowTextW(GetForegroundWindow(), &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..n]) == crate::settings::TITLE
+}
+
+/// Turns a combo typed in the settings panel into the config spelling.
+pub fn normalize(s: &str) -> Result<String, String> {
+    parse(s).map(|_| s.to_lowercase().replace(' ', ""))
 }

@@ -17,11 +17,27 @@ macro_rules! log {
     ($($t:tt)*) => { $crate::util::log_line(&format!($($t)*)) };
 }
 
+/// 0 = errors only, 1 = info, 2 = debug. Set from app.log_level.
+pub static LOG_LEVEL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+pub fn set_log_level(l: &str) {
+    let v = match l {
+        "error" => 0,
+        "debug" => 2,
+        _ => 1,
+    };
+    LOG_LEVEL.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn log_path() -> PathBuf {
     crate::config::Config::dir().join("hasty.log")
 }
 
 pub fn log_line(msg: &str) {
+    let is_error = ["fail", "error", "cannot", "unavailable"].iter().any(|w| msg.contains(w));
+    if LOG_LEVEL.load(std::sync::atomic::Ordering::Relaxed) == 0 && !is_error {
+        return;
+    }
     let line = format!("[{}] {msg}\n", now_string());
     if cfg!(debug_assertions) {
         eprint!("{line}");
@@ -53,8 +69,13 @@ pub fn attach_console() {
 
 /// False when another hasty already runs.
 pub fn single_instance() -> bool {
+    single_instance_named("hasty-single-instance")
+}
+
+pub fn single_instance_named(name: &str) -> bool {
+    let wide: Vec<u16> = format!("Local\\{name}").encode_utf16().chain([0]).collect();
     unsafe {
-        let h = CreateMutexW(None, true, w!("Local\\hasty-single-instance"));
+        let h = CreateMutexW(None, true, PCWSTR(wide.as_ptr()));
         // The handle stays open for the process lifetime on purpose.
         h.is_ok() && GetLastError() != ERROR_ALREADY_EXISTS
     }
@@ -115,4 +136,25 @@ pub fn expand_env(s: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Opens a file or folder with the desktop's default handler.
+pub fn open_path(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("explorer").arg(path).creation_flags(0x0800_0000).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+}
+
+/// Starts the settings panel as its own process, so it frees all its memory
+/// when closed.
+pub fn launch_settings() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe).arg("settings").spawn();
+    }
 }
