@@ -1618,6 +1618,7 @@ dependencies = [
  "cpal",
  "earshot",
  "eframe",
+ "egui",
  "ferrous-opencc",
  "hound",
  "opus-pure",

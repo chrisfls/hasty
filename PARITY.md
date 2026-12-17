@@ -1,9 +1,9 @@
-# Settings parity with Handy
+# Parity with Handy
 
-Every setting in Handy 0.10.3 (`src-tauri/src/settings.rs` and `src/components/settings/`), and where hasty stands.
-Each row names the hasty key in `config.toml`, so the panel and the text file stay in sync.
+Every setting and action in Handy 0.10.3 (`src-tauri/src/settings.rs` and `src/components/settings/`), and where hasty stands.
+Each row names the hasty key in `config.toml`, so the panel, the `hasty config` command and the text file stay in sync.
 
-✅ done · 🟡 partial · ❌ missing · ➖ does not apply to hasty
+✅ done · ➖ does not apply to hasty (the reason is in the notes)
 
 ## General
 
@@ -11,54 +11,60 @@ Each row names the hasty key in `config.toml`, so the panel and the text file st
 |---|---|---|---|
 | Shortcuts (transcribe, post-process, cancel) | `hotkeys.*` | ✅ | |
 | Shortcut activation (hold / toggle / both) | `hotkeys.mode` | ✅ | |
-| Hold threshold | `hotkeys.hold_threshold_ms` | ✅ | |
-| Spoken language | `transcription.language` | ✅ | hasty lists 16 languages; Handy lists every Whisper language |
+| Hold threshold | `hotkeys.hold_threshold_ms` | ✅ | Debug page, as in Handy |
+| Keyboard implementation | `hotkeys.implementation` | ✅ | `hook`, `register_hotkey`, `none` |
+| Spoken language | `transcription.language` | ✅ | The model's own languages, with Handy's "Auto" rules |
 | Translate to English | `transcription.translate_to_english` | ✅ | |
-| Preferred languages | — | ❌ | Handy uses them to recommend models and to limit auto-detect |
-| Limit auto-detect to my languages | — | ❌ | Needs a language-detector model |
-| Language detection window | — | ❌ | Goes with the row above |
-| Chinese script (simplified / traditional) | — | ❌ | Text conversion after transcribing |
-| Start with the system | registry Run key | ✅ | Windows only for now |
-| Start hidden | — | ➖ | hasty has no main window; it always starts in the tray |
+| Preferred languages | `transcription.spoken_languages` | ✅ | Drive model recommendations and auto-detect |
+| Limit auto-detect to my languages | `transcription.language_detection` | ✅ | Downloads Handy's language detector when the model needs it |
+| Language detection window | `transcription.language_detection_window_secs` | ✅ | |
+| Chinese script (simplified / traditional) | `transcription.chinese_script` | ✅ | |
+| Start with the system | registry Run key | ✅ | |
+| Start hidden | `app.start_hidden` | ✅ | |
 | Show tray icon | `app.show_tray_icon` | ✅ | |
-| App language (UI translation) | — | ❌ | The panel is English only |
+| App language | `app.language` | ✅ | Handy's 29 languages; Arabic and Hebrew lay out right to left |
 | Theme (system / light / dark) | `app.theme` | ✅ | |
-| Update checks, what's new | — | ➖ | No updater yet |
+| Update checks | `app.update_checks` | ✅ | |
+| What's new after an update | `app.show_whats_new` | ✅ | |
 
 ## Sound and microphone
 
 | Handy | hasty | Status | Notes |
 |---|---|---|---|
 | Microphone | `audio.microphone` | ✅ | |
-| Mic channel | — | ❌ | Picks one channel of a multi-channel interface |
-| Clamshell microphone | — | ➖ | macOS laptops only |
+| Input channel | `audio.channel` | ✅ | |
+| Clamshell microphone | `audio.clamshell_microphone` | ✅ | Takes effect on macOS, as in Handy |
 | Always-on microphone | `audio.always_on` | ✅ | |
-| Keep mic open between takes (30 s) | `audio.keep_open` | ✅ | |
-| AirPods mode | — | ➖ | macOS only |
-| Mute while recording | `audio.mute_while_recording` | ✅ | Windows only for now |
+| Keep the stream open between takes | `audio.keep_open` | ✅ | |
+| AirPods mode | — | ➖ | macOS only, and hasty builds for Windows |
+| Mute while recording | `audio.mute_while_recording` | ✅ | |
 | Extra recording buffer | `audio.extra_buffer_ms` | ✅ | |
 | Audio feedback, volume | `feedback.sounds`, `feedback.volume` | ✅ | |
 | Sound theme (marimba / pop / custom) | `feedback.sound_theme`, `custom_*` | ✅ | |
-| Output device for the cues | — | ❌ | hasty plays them on the default device |
+| Output device for the cues | `audio.output_device` | ✅ | |
 | Overlay position | `feedback.overlay_position` | ✅ | |
-| Overlay style (none / minimal / live text) | — | 🟡 | hasty has the minimal pill or none, but no live text, which needs streaming |
+| Overlay style (none / minimal / live text) | `feedback.overlay_style` | ✅ | Live text with streaming models |
 
-## Model
+## Models
 
 | Handy | hasty | Status | Notes |
 |---|---|---|---|
 | Selected model | `engine.model` | ✅ | |
-| Download, delete, and browse the model catalog | panel, `hasty models`, `hasty download <id>` | ✅ | Handy's catalog, recommended picks first; sha256 checked |
+| Browse, download, delete | panel, `hasty models` | ✅ | Handy's catalog, recommended picks first, sha256 checked |
+| Model catalog | `hasty models update` | ✅ | Handy's catalog is embedded; a newer one is fetched from where Handy gets it |
+| Speed and quality grades per language | panel, `hasty models info` | ✅ | |
+| Models Handy already downloaded | Hugging Face cache | ✅ | Used in place |
 | Accelerator (auto / GPU / CPU) | `engine.accelerator` | ✅ | |
 | GPU device | `engine.gpu_device` | ✅ | |
 | Unload timeout | `engine.unload_after` | ✅ | |
+| Retired ONNX models notice | — | ➖ | Cleans up after older Handy versions; hasty never had ONNX models |
 
 ## Transcription
 
 | Handy | hasty | Status | Notes |
 |---|---|---|---|
 | VAD on or off | `transcription.vad` | ✅ | hasty adds `vad_threshold` |
-| VAD backend (Silero / Earshot) | — | 🟡 | Silero only |
+| VAD backend (Silero / Earshot) | `transcription.vad_backend` | ✅ | Behind the experimental toggle, as in Handy |
 | Long-form chunking | `transcription.chunk_long_audio` | ✅ | |
 | Filler word removal and custom fillers | `transcription.remove_filler_words`, `custom_filler_words` | ✅ | |
 | Custom words | `transcription.custom_words` | ✅ | |
@@ -73,10 +79,9 @@ Each row names the hasty key in `config.toml`, so the panel and the text file st
 | External script | `output.script` | ✅ | |
 | Clipboard handling | `output.clipboard` | ✅ | |
 | Paste delays (before, after) | `output.paste_delay_ms`, `paste_delay_after_ms` | ✅ | |
-| Reliable paste | — | ❌ | Restores the clipboard once the app has read it, not after a fixed delay |
-| Auto-submit and its key | `output.auto_submit`, `auto_submit_key` | ✅ | |
-| Typing tool (wtype, ydotool, xdotool…) | — | ➖ | Linux only; comes with the Linux port |
-| Keyboard implementation | — | ➖ | Handy-internal |
+| Reliable paste | `output.reliable_paste` | ✅ | |
+| Auto-submit and its key | `output.auto_submit`, `auto_submit_key` | ✅ | Enter, Ctrl+Enter, Shift+Enter, Win+Enter |
+| Typing tool (wtype, ydotool, xdotool…) | — | ➖ | Linux only |
 
 ## Post-processing
 
@@ -84,9 +89,9 @@ Each row names the hasty key in `config.toml`, so the panel and the text file st
 |---|---|---|---|
 | Enabled | `post_process.enabled` | ✅ | |
 | Provider, base URL, API key, model | `post_process.providers` | ✅ | hasty adds CLI and script providers |
-| Fetch the provider's model list | panel | ✅ | GET `{base_url}/models` |
+| Fetch the provider's model list | panel, `hasty provider models` | ✅ | |
 | Prompts (add, edit, delete, select) | `post_process.prompts`, `selected_prompt` | ✅ | |
-| Structured output | — | ➖ | hasty reads the reply as plain text |
+| Structured output | `structured_output` per provider | ✅ | |
 
 ## History
 
@@ -94,22 +99,35 @@ Each row names the hasty key in `config.toml`, so the panel and the text file st
 |---|---|---|---|
 | History limit | `history.limit` | ✅ | |
 | Recording retention | `history.keep_recordings` | ✅ | |
-| Copy, delete, play, open folder | panel | ✅ | |
-| Star an entry so it is never pruned | panel, `starred.txt` | ✅ | Keeps its recording too |
-| Retry a transcription | panel | ✅ | Needs the recording kept |
-| Transcribe an audio file | panel, `hasty transcribe <wav>` | ✅ | .wav only |
+| Copy, delete, play, open folder | panel, `hasty history` | ✅ | |
+| Star an entry so it is never pruned | panel, `hasty history star` | ✅ | |
+| Retry a transcription | panel, `hasty history retry` | ✅ | |
+| Transcribe audio files | panel, `hasty transcribe`, `hasty -f` | ✅ | wav, mp3, flac, ogg, opus, m4a |
 
-## Advanced and debug
+## Advanced, debug and about
 
 | Handy | hasty | Status | Notes |
 |---|---|---|---|
 | Log level | `app.log_level` | ✅ | |
-| Open log and data folders | panel | ✅ | |
-| Live log viewer | panel | ✅ | Last 200 lines in Advanced |
-| Keyboard diagnostic | — | ❌ | |
-| Experimental features toggle | — | ➖ | Nothing experimental to gate yet |
-| Onboarding | — | ➖ | |
+| Open log and data folders | panel, `hasty log path`, `hasty config path` | ✅ | |
+| Live log viewer | panel, `hasty log -f` | ✅ | |
+| Keyboard diagnostic | panel, `hasty diagnose` | ✅ | |
+| Experimental features toggle | `app.experimental` | ✅ | |
+| Onboarding, and its preview | `app.onboarded`, `hasty settings welcome` | ✅ | |
+| What's new preview | Debug page | ✅ | |
+| Version and update check | About page, `hasty version --check` | ✅ | |
+| Donate link | — | ➖ | Points at Handy's donations, which are not hasty's to collect |
+
+## Command line
+
+| Handy | hasty | Status | Notes |
+|---|---|---|---|
+| `--toggle-transcription`, `--toggle-post-process`, `--cancel` | same flags | ✅ | Start hasty when it is not running |
+| `--start-hidden`, `--no-tray`, `--debug` | same flags | ✅ | |
+| `-f` benchmark, `--list-models`, `--list-devices` | same flags | ✅ | |
+
+hasty adds `hasty config`, `models`, `provider`, `prompt`, `history`, `log`, `status` and `diagnose`, and ships a Claude Code skill (`hasty skill install`) to set it up from the terminal.
 
 ## Summary
 
-56 of Handy's settings and actions apply to hasty. 45 are done, 2 are partial and 9 are missing.
+Every Handy setting and action that applies to hasty on Windows is done. The ➖ rows are macOS or Linux features, cleanup for files hasty never created, and Handy's donate link.

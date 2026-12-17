@@ -30,7 +30,7 @@ pub enum Action {
 #[derive(Debug)]
 pub enum KeyEvent {
     Down(Action, Instant),
-    Up(Action, Instant),
+    Up(Instant),
     /// From the CLI: starts a latched recording, or finishes the running one.
     Toggle(Action, Instant),
     Cancel,
@@ -182,11 +182,11 @@ fn handle(vk: u32, msg: u32) -> bool {
     let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
     let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
     let mut held = HELD.lock().unwrap();
-    if let Some((hvk, action)) = *held {
+    if let Some((hvk, _)) = *held {
         if hvk == vk {
             if up {
                 *held = None;
-                send(KeyEvent::Up(action, Instant::now()));
+                send(KeyEvent::Up(Instant::now()));
             }
             return true; // swallow auto-repeat and the release
         }

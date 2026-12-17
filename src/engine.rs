@@ -48,8 +48,6 @@ pub struct Output {
     pub language: Option<String>,
     /// selected | model | detected | fallback
     pub language_source: &'static str,
-    pub audio_secs: f32,
-    pub millis: u128,
 }
 
 pub struct Engine {
@@ -232,7 +230,7 @@ impl Engine {
         let pieces: Vec<Vec<f32>> = match &regions {
             Some(r) if r.is_empty() => {
                 log!("no speech in {audio_secs:.1}s of audio");
-                return Ok(Output { audio_secs, language_source: "model", ..Default::default() });
+                return Ok(Output { language_source: "model", ..Default::default() });
             }
             Some(r) => group(pcm, r),
             None => vec![pcm.to_vec()],
@@ -279,7 +277,7 @@ impl Engine {
         let millis = t.elapsed().as_millis();
         log!("transcribed {audio_secs:.1}s audio in {millis} ms (language {})", language.as_deref().unwrap_or("?"));
         self.last_used = Instant::now();
-        Ok(Output { text, language, language_source: decision.source.as_str(), audio_secs, millis })
+        Ok(Output { text, language, language_source: decision.source.as_str() })
     }
 
     /// Whether the loaded model decodes live (it must be loaded).

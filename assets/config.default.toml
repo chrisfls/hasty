@@ -64,7 +64,7 @@ clipboard = "dont_modify"  # dont_modify (restore it) | copy (leave the text in 
 paste_delay_ms = 60
 paste_delay_after_ms = 150
 auto_submit = false
-auto_submit_key = "enter"  # enter | ctrl_enter | shift_enter
+auto_submit_key = "enter"  # enter | ctrl_enter | super_enter | shift_enter
 reliable_paste = false     # restore the clipboard once the app has read it
 
 [feedback]

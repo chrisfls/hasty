@@ -30,22 +30,52 @@ def norm(s):
     return s.rstrip(".:").strip()
 
 
+LIT = r'"((?:[^"\\]|\\.)*)"'
+CALL = re.compile(r'\b(?:t|tf|tr|trf|notice)\(\s*' + LIT)
+
+
+def unquote(s):
+    return s.replace('\\"', '"').replace("\\n", "\n").replace("\\\\", "\\")
+
+
+def is_text(s):
+    """A UI string rather than a key, id or format: words, capitals or spaces."""
+    return (re.search(r"[A-Za-z]{2}", s) and re.search(r"[A-Z ]", s) and "http" not in s
+            and "::" not in s and not s.startswith(("{", "%", "$", "-")) and len(s) < 400
+            and not re.search(r"(?<!\{)\{[A-Za-z_]*(:[^}]*)?\}(?!\})", s)  # format!, not tf
+            and not s.isupper())
+
+
 def literals():
+    """Strings the UI shows: the first argument of t/tf/tr/trf/notice
+    anywhere, and in the settings panel, where widgets translate their
+    labels themselves, every literal that reads as text. Lines marked
+    `// no-tr` are skipped."""
     found = set()
-    lit = re.compile(r'"((?:[^"\\]|\\.)*)"')
-    for name in os.listdir(os.path.join(ROOT, "src")):
-        if not name.endswith(".rs"):
-            continue
-        text = open(os.path.join(ROOT, "src", name), encoding="utf-8").read()
-        for m in lit.finditer(text):
-            s = m.group(1).replace('\\"', '"').replace("\\n", "\n").replace("\\\\", "\\")
-            if re.search(r"[A-Za-z]{2}", s) and len(s) < 400:
-                found.add(s)
+    for dirpath, _, names in os.walk(os.path.join(ROOT, "src")):
+        for name in names:
+            if not name.endswith(".rs"):
+                continue
+            path = os.path.join(dirpath, name)
+            panel = "settings" in os.path.relpath(path, ROOT)
+            for line in open(path, encoding="utf-8"):
+                code = line.strip()
+                if "// no-tr" in line or code.startswith(("//", "#[", "log!", "crate::log!", "eprintln!", "println!")) or "env!(" in line:
+                    continue
+                for m in CALL.finditer(line):
+                    found.add(unquote(m.group(1)))
+                if panel:
+                    for m in re.finditer(LIT, line):
+                        if line[max(0, m.start() - 2):m.start()].endswith(("r", "b")):
+                            continue
+                        s = unquote(m.group(1))
+                        if is_text(s):
+                            found.add(s)
     return found
 
 
 def fix(translation, handy_en, literal):
-    t = translation.replace("Handy", "hasty")
+    t = translation.replace("Handy", "hasty").replace("<code>", "").replace("</code>", "")
     # hasty drops the final period Handy writes on some labels.
     if not literal.rstrip().endswith((".", "…", ":")) and handy_en.rstrip().endswith("."):
         t = t.rstrip().rstrip(".。．")

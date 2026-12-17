@@ -134,6 +134,16 @@ pub fn push(h: &History, text: &str, pcm: &[f32]) {
     prune(h, &e);
 }
 
+/// Adds a transcript with no recording, such as one from a transcribed file.
+pub fn push_text(h: &History, text: &str) {
+    if h.limit == 0 {
+        return;
+    }
+    let e = keep(crate::util::now_string(), text, entries(), h.limit, &starred());
+    write(&e);
+    prune(h, &e);
+}
+
 /// The new entry first, then older ones up to `limit`; starred ones always stay.
 fn keep(time: String, text: &str, old: Vec<(String, String)>, limit: usize, starred: &std::collections::HashSet<String>) -> Vec<(String, String)> {
     let mut e = vec![(time, text.to_string())];

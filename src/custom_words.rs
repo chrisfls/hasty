@@ -308,45 +308,6 @@ fn extract_punctuation(word: &str) -> (&str, &str) {
     (prefix, suffix)
 }
 
-/// Evidence for the language of the text being cleaned.
-///
-/// This intentionally describes the transcription output, not Handy's UI
-/// language. Unknown output languages fail closed: built-in filler removal is
-/// skipped rather than applying a language profile speculatively.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum OutputLanguageEvidence {
-    UserSelected(String),
-    ModelConstrained(String),
-    /// The transcription model itself identified the language (audio-based
-    /// LID, e.g. Whisper in auto mode).
-    ModelDetected(String),
-    /// Handy's spoken-language detector picked it, and the model ran with it.
-    Detected(String),
-    /// Detected from the transcribed text with high confidence, constrained to
-    /// the model's supported languages. Weakest accepted evidence.
-    TextDetected(String),
-    TranslatedToEnglish,
-    Unknown,
-}
-
-impl OutputLanguageEvidence {
-    pub(crate) fn language(&self) -> Option<&str> {
-        match self {
-            Self::UserSelected(language)
-            | Self::ModelConstrained(language)
-            | Self::ModelDetected(language)
-            | Self::Detected(language)
-            | Self::TextDetected(language) => Some(language),
-            Self::TranslatedToEnglish => Some("en"),
-            Self::Unknown => None,
-        }
-    }
-}
-
-/// Filler tokens that are not lexical words in any language Handy's models can
-/// output, so removing them cannot corrupt text regardless of the (possibly
-/// unknown) output language. Kept deliberately conservative: anything that is a
-
 #[cfg(test)]
 mod tests {
     use super::apply_custom_words;

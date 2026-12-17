@@ -22,13 +22,6 @@ pub fn read(path: &Path) -> Result<Vec<f32>, String> {
     Ok(if rate as usize == SAMPLE_RATE { mono } else { resample(&mono, rate as usize, SAMPLE_RATE) })
 }
 
-/// (rate, channels, bits) of a WAV file, for Handy's strict `-f` check.
-pub fn wav_spec(path: &Path) -> Option<(u32, u16, u16)> {
-    let r = hound::WavReader::open(path).ok()?;
-    let s = r.spec();
-    Some((s.sample_rate, s.channels, s.bits_per_sample))
-}
-
 fn is_opus(path: &Path) -> bool {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if ext == "opus" {
@@ -132,6 +125,5 @@ mod tests {
         w.finalize().unwrap();
         let pcm = super::read(&p).unwrap();
         assert!((pcm.len() as i64 - 16_000).abs() < 50, "{}", pcm.len());
-        assert_eq!(super::wav_spec(&p), Some((48_000, 2, 16)));
     }
 }

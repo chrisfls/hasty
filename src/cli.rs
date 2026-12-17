@@ -190,6 +190,7 @@ fn dispatch(a: &Args) -> Result<i32, String> {
         "prompt" | "prompts" => prompt_cmd(a),
         "skill" => skill_cmd(a),
         "status" => status(a.flag("--json")).map(|_| 0),
+        "diagnose" | "keyboard-test" => diagnose(a),
         "toggle" => remote(ipc::Command::ToggleTranscription),
         "toggle-post-process" => remote(ipc::Command::TogglePostProcess),
         "cancel" => remote(ipc::Command::Cancel),
@@ -206,6 +207,35 @@ fn dispatch(a: &Args) -> Result<i32, String> {
         }
         other => Err(format!("unknown command '{other}'; see `hasty help`")),
     }
+}
+
+/// Handy's keyboard diagnostic: counts key and mouse events for a while.
+fn diagnose(a: &Args) -> Result<i32, String> {
+    let secs: u64 = a.opt("--secs").map(|s| s.parse().map_err(|_| format!("--secs: '{s}' is not a number"))).transpose()?.unwrap_or(10);
+    eprintln!("Listening for {secs}s: press your shortcut a few times. Only event counts are recorded, never which keys.");
+    let c = crate::kbdiag::run(secs)?;
+    let verdict = if c.ok() {
+        "ok"
+    } else if c.none() {
+        "no_events"
+    } else {
+        "suspicious"
+    };
+    if a.flag("--json") {
+        let v = serde_json::json!({"key_down": c.key_down, "key_up": c.key_up, "modifiers": c.modifiers, "mouse": c.mouse, "verdict": verdict});
+        println!("{v}");
+    } else {
+        println!("key down {}  key up {}  modifiers {}  mouse {}", c.key_down, c.key_up, c.modifiers, c.mouse);
+        println!(
+            "{}",
+            match verdict {
+                "ok" => "Key events are reaching hasty normally.",
+                "no_events" => "No events captured. Did you press any keys during the test?",
+                _ => "Modifier or mouse events arrived but no key events: something (an elevated window, security software, a remote session) keeps hooks from seeing keys.",
+            }
+        );
+    }
+    Ok(if c.ok() { 0 } else { 1 })
 }
 
 fn remote(c: ipc::Command) -> Result<i32, String> {
@@ -988,7 +1018,8 @@ Run
   hasty [--start-hidden] [--no-tray] [--debug]   start in the tray
   hasty start | quit | status [--json]
   hasty settings [page]          open the settings panel
-                                 (general audio model transcription output post history advanced)
+                                 (general models advanced post history debug about welcome)
+  hasty diagnose [--secs <n>] [--json]   Handy's keyboard diagnostic: do key events reach hasty?
 
 Control the running hasty (Handy's flags)
   hasty --toggle-transcription   start or finish a recording (starts hasty if needed)

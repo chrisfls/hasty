@@ -75,7 +75,6 @@ pub struct Method {
     pub streaming_error_discount: f64,
     pub overall_max_wait_seconds: f64,
     pub max_language_error_percent: f64,
-    pub note_min_error_percent: f64,
     pub experimental_max_error_percent: f64,
     pub fast_cpu_max_wait_seconds: f64,
     pub accurate_max_wait_seconds: f64,
@@ -198,7 +197,7 @@ pub fn source() -> (&'static str, usize) {
 pub fn update() -> Result<bool, String> {
     let mut last = String::new();
     for url in UPDATE_URLS {
-        let out = Command::new("curl")
+        let out = crate::util::quiet_command("curl")
             .args(["-L", "-f", "-sS", "--max-time", "30", url])
             .stdin(Stdio::null())
             .output()
@@ -382,11 +381,14 @@ pub fn grade(error: f64) -> String {
     format!("{letter}{modifier}")
 }
 
-pub const SPEED_STEPS: usize = 5;
+pub const SPEED_STEPS: usize = 4;
 
-/// 0..=5 bars: how many of 1.5, 3, 5, 10, 20 s the wait is under.
+/// Handy's speed bands, in seconds for 30 s of speech.
+pub const SPEED_CUTOFFS: [f64; 4] = [2.0, 3.5, 7.5, 20.0];
+
+/// 0..=4 bars, as Handy shows: how many cutoffs the wait is under.
 pub fn speed_level(secs: f64) -> usize {
-    [1.5, 3.0, 5.0, 10.0, 20.0].iter().filter(|c| secs < **c).count()
+    SPEED_CUTOFFS.iter().filter(|c| secs < **c).count()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -552,17 +554,6 @@ pub fn recommend(languages: &[String]) -> Vec<Pick> {
     out
 }
 
-/// The usable models no other usable model beats on both error and wait.
-pub fn frontier(models: &[Entry], languages: &[String]) -> HashSet<String> {
-    let m = method();
-    let usable: Vec<Scored> = score_models(models, languages).into_iter().filter(|s| s.worst < m.max_language_error_percent).collect();
-    usable
-        .iter()
-        .filter(|c| !usable.iter().any(|o| o.error <= c.error && o.wait <= c.wait && (o.error < c.error || o.wait < c.wait)))
-        .map(|c| c.id.clone())
-        .collect()
-}
-
 /// Languages worth offering in the spoken-languages picker: some curated
 /// model handles them (eligible or experimental). English first.
 pub fn recommendable_languages() -> Vec<String> {
@@ -581,6 +572,48 @@ pub fn recommendable_languages() -> Vec<String> {
         .collect();
     v.sort_by(|a, b| (a != "en").cmp(&(b != "en")).then_with(|| language_name(a).cmp(&language_name(b))));
     v
+}
+
+/// The language choices for a model, as Handy's tray and panel show them.
+pub struct LanguageMenu {
+    /// "auto" or the canonical code in use.
+    pub active: String,
+    /// Whether auto-detect works for this model and these settings.
+    pub auto_ok: bool,
+    pub status: crate::langdetect::Status,
+    /// Your spoken languages the model handles, plus the active one.
+    pub main: Vec<String>,
+    /// The model's other languages, sorted by name: (code, name).
+    pub others: Vec<(String, String)>,
+}
+
+pub fn language_menu(tr: &crate::config::Transcription, e: &Entry) -> LanguageMenu {
+    use crate::langdetect::{self, ModelLanguages, Status};
+    let intent = if tr.language.is_empty() { "auto" } else { tr.language.as_str() };
+    let m = ModelLanguages { languages: &e.languages, detects: e.caps.language_detection, streaming: e.caps.streaming };
+    let ready = crate::engine::detector_path().is_some();
+    let status = langdetect::status(intent, &tr.spoken_languages, &m, tr.language_detection == "always", &detector_labels(), ready);
+    let id = |c: &str| canonical(c).to_string();
+    let (active, auto_ok) = match &status {
+        Status::Auto => ("auto".to_string(), true),
+        Status::Selected(l) => (id(l), true),
+        Status::DetectorMissing { fallback: l } | Status::OneLanguage(l) | Status::NoMatch(l) | Status::Undetectable { language: l, .. } => (id(l), false),
+    };
+    let mut codes: Vec<String> = Vec::new();
+    for c in e.languages.iter().map(|c| id(c)) {
+        if !codes.contains(&c) {
+            codes.push(c);
+        }
+    }
+    let mut main: Vec<String> = Vec::new();
+    for c in tr.spoken_languages.iter().map(|c| id(c)).chain((active != "auto").then(|| active.clone())) {
+        if codes.contains(&c) && !main.contains(&c) {
+            main.push(c);
+        }
+    }
+    let mut others: Vec<(String, String)> = codes.iter().filter(|c| !main.contains(c)).map(|c| (c.clone(), language_name(c))).collect();
+    others.sort_by(|a, b| a.1.cmp(&b.1));
+    LanguageMenu { active, auto_ok, status, main, others }
 }
 
 /// English name of a language code (zh is "Mandarin (Chinese)").
@@ -802,8 +835,8 @@ mod tests {
         assert_eq!(grade(12.0), "C+");
         assert_eq!(grade(25.0), "D");
         assert_eq!(grade(31.0), "F");
-        assert_eq!(speed_level(1.0), 5);
-        assert_eq!(speed_level(4.0), 3);
+        assert_eq!(speed_level(1.0), 4);
+        assert_eq!(speed_level(4.0), 2);
         assert_eq!(speed_level(30.0), 0);
     }
 

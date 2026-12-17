@@ -42,7 +42,7 @@ fn step(cfg: &Config, active: &mut Option<Active>, ev: KeyEvent) -> Step {
         (KeyEvent::Toggle(action, at), None) => Step::Start(action, at, true),
         (KeyEvent::Toggle(..), Some(_)) => Step::Finish,
         (KeyEvent::Up(..), None) => Step::Nothing,
-        (KeyEvent::Up(_, at), Some(a)) => {
+        (KeyEvent::Up(at), Some(a)) => {
             if a.latched {
                 return Step::Nothing;
             }

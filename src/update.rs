@@ -14,7 +14,7 @@ pub struct Release {
 /// The newest release when it is newer than this build; None when this
 /// build is current.
 pub fn check() -> Result<Option<Release>, String> {
-    let out = std::process::Command::new("curl")
+    let out = crate::util::quiet_command("curl")
         .args(["-sSL", "--fail", "--max-time", "15", "-H", "accept: application/vnd.github+json"])
         .arg(format!("https://api.github.com/repos/{REPO}/releases/latest"))
         .output()

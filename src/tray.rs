@@ -19,7 +19,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::cli::Launch;
 use crate::config::Config;
 use crate::i18n::t;
-use crate::langdetect::{self, ModelLanguages, Status};
 use crate::worker::{self, Msg};
 use crate::{catalog, history, hotkey, i18n, ipc, log, overlay, update, util};
 
@@ -146,14 +145,11 @@ pub fn run(cfg: Config, launch: Launch) {
 
     // Start-up, as in Handy: the panel opens unless started hidden (the
     // setting counts only when there is a tray to live in), and on the
-    // first run it opens on the models page.
+    // first run it opens the welcome.
     if !cfg.app.onboarded {
-        util::launch_settings_page("model");
-        let old = cfg.clone();
-        cfg.app.onboarded = true;
-        if let Err(e) = cfg.save_over(&old) {
-            log!("cannot save config: {e}");
-        }
+        // The welcome sets onboarded when you finish it; until then it
+        // comes back at each start, as Handy's does.
+        util::launch_settings_page("welcome");
     } else if !(launch.start_hidden || (cfg.app.start_hidden && want_tray(&cfg))) {
         util::launch_settings();
     }
@@ -335,31 +331,7 @@ fn language_submenu(cfg: &Config, e: &catalog::Entry) -> Option<Submenu> {
     if e.languages.len() < 2 {
         return None;
     }
-    let tr = &cfg.transcription;
-    let intent = if tr.language.is_empty() { "auto" } else { tr.language.as_str() };
-    let m = ModelLanguages { languages: &e.languages, detects: e.caps.language_detection, streaming: e.caps.streaming };
-    let ready = crate::engine::detector_path().is_some();
-    let status = langdetect::status(intent, &tr.spoken_languages, &m, tr.language_detection == "always", &catalog::detector_labels(), ready);
-    let id = |c: &str| langdetect::canonical(c).to_string();
-    let (active, auto_ok) = match status {
-        Status::Auto => ("auto".to_string(), true),
-        Status::Selected(l) => (id(&l), true),
-        Status::DetectorMissing { fallback: l } | Status::OneLanguage(l) | Status::NoMatch(l) | Status::Undetectable { language: l, .. } => (id(&l), false),
-    };
-    let mut codes: Vec<String> = Vec::new();
-    for c in e.languages.iter().map(|c| id(c)) {
-        if !codes.contains(&c) {
-            codes.push(c);
-        }
-    }
-    let mut main: Vec<String> = Vec::new();
-    for c in tr.spoken_languages.iter().map(|c| id(c)).chain((active != "auto").then(|| active.clone())) {
-        if codes.contains(&c) && !main.contains(&c) {
-            main.push(c);
-        }
-    }
-    let mut others: Vec<(String, String)> = codes.iter().filter(|c| !main.contains(c)).map(|c| (c.clone(), catalog::language_name(c))).collect();
-    others.sort_by(|a, b| a.1.cmp(&b.1));
+    let catalog::LanguageMenu { active, auto_ok, main, others, .. } = catalog::language_menu(&cfg.transcription, e);
     if usize::from(auto_ok) + main.len() + others.len() < 2 {
         return None;
     }

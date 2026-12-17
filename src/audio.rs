@@ -217,21 +217,6 @@ fn resample_span(x: &[f32], from: usize, to: usize, g0: usize, g1: usize) -> Vec
     out
 }
 
-pub fn read_wav(path: &str) -> Result<Vec<f32>, String> {
-    let mut r = hound::WavReader::open(path).map_err(|e| format!("{path}: {e}"))?;
-    let spec = r.spec();
-    let ch = spec.channels as usize;
-    let raw: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => r.samples::<f32>().map(|s| s.unwrap_or(0.0)).collect(),
-        hound::SampleFormat::Int => {
-            let scale = (1u64 << (spec.bits_per_sample - 1)) as f32;
-            r.samples::<i32>().map(|s| s.unwrap_or(0) as f32 / scale).collect()
-        }
-    };
-    let mono: Vec<f32> = raw.chunks(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect();
-    Ok(resample(&mono, spec.sample_rate as usize, SAMPLE_RATE))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

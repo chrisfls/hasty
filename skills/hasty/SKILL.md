@@ -35,6 +35,8 @@ hasty config set hotkeys.mode toggle                 # hold | toggle | hold_or_t
 hasty config set transcription.language pt           # or auto
 hasty config set transcription.spoken_languages '["pt", "en"]'
 hasty config set output.paste_method ctrl_shift_v    # for terminals
+hasty config set app.language pt                     # panel language: auto, en, pt, es, ar, ja...
+hasty config set app.theme light                     # system | light | dark
 hasty config reset output.paste_method               # back to the default
 ```
 
@@ -56,9 +58,15 @@ Keys worth knowing:
 | `transcription.custom_words` | Names and jargon the model should spell right |
 | `transcription.translate_to_english` | Whisper-style models translate to English |
 | `output.paste_method` | `ctrl_v`, `ctrl_shift_v`, `shift_insert`, `direct`, `none`, `external_script` |
-| `output.auto_submit` | Press Enter after pasting |
+| `output.auto_submit`, `output.auto_submit_key` | Press a key after pasting: `enter`, `ctrl_enter`, `shift_enter`, `super_enter` |
+| `output.reliable_paste` | Restore the clipboard once the app has read it, not after a fixed delay |
+| `audio.channel` | `0` mixes all channels; `n` keeps only channel n of an interface |
+| `transcription.vad_backend` | `silero` or `earshot` |
+| `transcription.spoken_languages`, `transcription.language_detection` | Limit auto-detect to your languages |
+| `transcription.chinese_script` | `as_transcribed`, `simplified`, `traditional_tw`, `traditional_hk` |
 | `feedback.overlay_style` | `live` shows the words while you speak (streaming models) |
-| `app.show_tray_icon`, `app.language`, `app.theme` | Tray icon, UI language, panel theme |
+| `app.show_tray_icon`, `app.language`, `app.theme` | Tray icon, UI language (28, Arabic and Hebrew right to left), panel theme |
+| `app.update_checks`, `app.show_whats_new`, `app.experimental` | Daily update check, release notes after an update, experimental settings |
 
 ## Models
 
@@ -109,7 +117,7 @@ file.
 hasty history -n 5              # newest first, numbered from 1
 hasty history copy 2
 hasty history retry 1           # transcribe the saved recording again (needs history.keep_recordings)
-hasty transcribe meeting.m4a    # prints only the text; --post post-processes it, --json adds the language
+hasty transcribe meeting.m4a    # prints only the text; wav mp3 flac ogg opus m4a; --post, --json
 hasty -f clip.wav --repeat 3    # Handy's benchmark line: load time, best time, real-time factor
 hasty log -n 80                 # the app log; -f follows it
 ```
@@ -121,8 +129,11 @@ hasty --toggle-transcription   # start or finish a take; starts hasty if it is n
 hasty --toggle-post-process
 hasty --cancel
 hasty start | quit
-hasty settings model           # open the settings panel on a page
+hasty settings models          # open the settings panel on a page
 ```
+
+Pages: `general`, `models`, `advanced`, `post`, `history`, `debug`, `about`,
+and `welcome` (the first-run screen).
 
 ## When dictation misbehaves
 
@@ -132,7 +143,10 @@ hasty settings model           # open the settings panel on a page
    `direct`. Apps running as administrator refuse pastes from a normal app.
 4. Wrong language: set `transcription.language`, or list
    `transcription.spoken_languages` and keep `language = "auto"`.
-5. Slow: `hasty devices`, then set `engine.gpu_device`; `hasty -f some.wav`
+5. The hotkey does nothing: `hasty diagnose` listens for a few seconds while
+   you press keys, and says whether key events reach hasty (an elevated
+   window, security software or a remote session can hide them).
+6. Slow: `hasty devices`, then set `engine.gpu_device`; `hasty -f some.wav`
    shows the real-time factor.
 
 ## Install this skill

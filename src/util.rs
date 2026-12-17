@@ -123,6 +123,48 @@ pub fn set_autostart(on: bool) {
     }
 }
 
+/// A command that never flashes a console window (hasty is a GUI app).
+pub fn quiet_command(program: &str) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut c = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    c
+}
+
+/// Reads a REG_SZ value under HKCU.
+fn read_hkcu(path: &str, value: &str) -> Option<String> {
+    let mut key = HKEY::default();
+    let p = HSTRING::from(path);
+    let v = HSTRING::from(value);
+    unsafe {
+        RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(p.as_ptr()), None, KEY_READ, &mut key).ok().ok()?;
+        let mut buf = [0u16; 64];
+        let mut len = (buf.len() * 2) as u32;
+        let r = RegQueryValueExW(key, PCWSTR(v.as_ptr()), None, None, Some(buf.as_mut_ptr() as *mut u8), Some(&mut len));
+        let _ = RegCloseKey(key);
+        r.ok().ok()?;
+        let n = (len as usize / 2).min(buf.len());
+        Some(String::from_utf16_lossy(&buf[..n]).trim_end_matches('\0').to_string())
+    }
+}
+
+/// Whether Windows lets desktop apps use the microphone: both the global
+/// switch and the "let desktop apps access" one. True when unknown.
+pub fn microphone_allowed() -> bool {
+    const BASE: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone";
+    let denied = |p: &str| read_hkcu(p, "Value").is_some_and(|v| v.eq_ignore_ascii_case("Deny"));
+    !(denied(BASE) || denied(&format!("{BASE}\\NonPackaged")))
+}
+
+/// Opens Windows' microphone privacy page.
+pub fn open_microphone_settings() {
+    crate::update::open_url("ms-settings:privacy-microphone");
+}
+
 /// Expands %VAR% references, as cmd.exe does.
 pub fn expand_env(s: &str) -> String {
     let mut out = String::new();

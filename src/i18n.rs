@@ -149,8 +149,10 @@ pub fn code() -> String {
     STATE.read().unwrap().as_ref().map(|s| s.code.clone()).unwrap_or_else(|| "en".into())
 }
 
+/// Whether the UI language reads right to left. Handy mirrors its layout for
+/// these, and the panel does the same.
 pub fn is_rtl() -> bool {
-    matches!(code().as_str(), "ar" | "he")
+    STATE.read().unwrap().as_ref().is_some_and(|s| matches!(s.code.as_str(), "ar" | "he"))
 }
 
 /// The translation of `en`, or `en` itself.
@@ -193,11 +195,24 @@ pub fn font_files(_code: &str) -> &'static [&'static str] {
 }
 
 /// Shapes Arabic letters into their joined forms and puts right-to-left text
-/// in display order, since egui lays out text left to right only. One line.
+/// in display order, since egui lays out text left to right only. Each line
+/// is reordered on its own.
 pub fn visual(s: &str) -> String {
     if !s.chars().any(is_rtl_char) {
         return s.to_string();
     }
+    if s.contains('\n') {
+        return s.split('\n').map(visual_line).collect::<Vec<_>>().join("\n");
+    }
+    visual_line(s)
+}
+
+/// Whether `s` has Arabic or Hebrew letters.
+pub fn has_rtl(s: &str) -> bool {
+    s.chars().any(is_rtl_char)
+}
+
+fn visual_line(s: &str) -> String {
     let shaped = shape_arabic(s);
     // Split into runs of RTL and LTR text, then reverse the run order and the
     // characters inside RTL runs. Neutral characters (spaces, punctuation)

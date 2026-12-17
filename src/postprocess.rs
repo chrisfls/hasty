@@ -191,7 +191,8 @@ fn exec(argv: &[String], stdin: &str, transcript: &str, timeout: u64) -> Result<
 
 /// Finds a program like cmd.exe does, so "claude" finds claude.exe or the
 /// claude.cmd shim npm installs.
-fn resolve(name: &str) -> Option<PathBuf> {
+/// Where `name` is: a path that exists, or a program on PATH.
+pub fn resolve(name: &str) -> Option<PathBuf> {
     let p = PathBuf::from(name);
     if p.is_absolute() || name.contains(['\\', '/']) {
         return p.exists().then_some(p);

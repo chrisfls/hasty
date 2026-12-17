@@ -12,6 +12,7 @@ mod history;
 mod hotkey;
 mod i18n;
 mod ipc;
+mod kbdiag;
 mod langdetect;
 mod mute;
 mod output;
@@ -31,7 +32,13 @@ use config::Config;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("settings") {
-        settings::run(args.get(1).map(String::as_str));
+        let page = args.get(1).map(String::as_str);
+        if let Some(p) = page.filter(|p| !settings::known_page(p)) {
+            util::attach_console();
+            eprintln!("hasty: unknown page '{p}'; pages: {}", settings::page_keys().join(" "));
+            std::process::exit(2);
+        }
+        settings::run(page);
         return;
     }
     let Some(launch) = cli::Launch::parse(&args) else {

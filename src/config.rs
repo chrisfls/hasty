@@ -94,7 +94,7 @@ pub struct Output {
     pub paste_delay_ms: u64,
     pub paste_delay_after_ms: u64,
     pub auto_submit: bool,
-    /// enter | ctrl_enter | shift_enter
+    /// enter | ctrl_enter | super_enter | shift_enter
     pub auto_submit_key: String,
     /// Restore the clipboard once the target app has read it.
     pub reliable_paste: bool,
@@ -298,13 +298,6 @@ impl Config {
         std::fs::write(&path, doc.to_string()).map_err(|e| e.to_string())
     }
 
-    pub fn language(&self) -> Option<String> {
-        match self.transcription.language.as_str() {
-            "" | "auto" => None,
-            l => Some(l.to_string()),
-        }
-    }
-
     /// Seconds of inactivity before the model unloads. None = never, 0 = right
     /// after each transcription.
     pub fn unload_after_secs(&self) -> Option<u64> {
@@ -408,7 +401,7 @@ pub const CHOICES: &[(&str, &[&str])] = &[
     ("transcription.vad_backend", &["silero", "earshot"]),
     ("output.paste_method", &["ctrl_v", "ctrl_shift_v", "shift_insert", "direct", "none", "external_script"]),
     ("output.clipboard", &["dont_modify", "copy"]),
-    ("output.auto_submit_key", &["enter", "ctrl_enter", "shift_enter"]),
+    ("output.auto_submit_key", &["enter", "ctrl_enter", "super_enter", "shift_enter"]),
     ("feedback.sound_theme", &["marimba", "pop", "custom"]),
     ("feedback.overlay_position", &["top", "bottom", "none"]),
     ("feedback.overlay_style", &["live", "minimal", "none"]),

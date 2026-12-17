@@ -1,0 +1,536 @@
+//! The first-run welcome, after Handy's onboarding: languages, the
+//! microphone permission (only when Windows blocks it), a speech model, a
+//! try in a note, and done. Debug can replay it as a preview, which keeps
+//! every choice out of the config.
+
+use std::time::Duration;
+
+use eframe::egui::{self, vec2, Align, Color32, CornerRadius, Margin, RichText, Stroke};
+
+use super::general::lang_label;
+use super::models::{grade_badge, speed_bars};
+use super::ui::{self, tr, trf, ACCENT, DANGER, GOOD};
+use super::{App, Page};
+use crate::{catalog, i18n, util};
+
+const W: f32 = 560.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Languages,
+    Permission,
+    Model,
+    Try,
+    Done,
+}
+
+/// The welcome's own state, kept on the App.
+pub(super) struct Welcome {
+    pub step: usize,
+    pub preview: bool,
+    pub from: Page,
+    /// The config before a preview, put back when it ends.
+    pub backup: Option<crate::config::Config>,
+    /// Windows blocked the microphone when the welcome opened.
+    pub ask_mic: bool,
+    pub model: String,
+    pub show_all: bool,
+    pub note: String,
+    pub at_login: bool,
+}
+
+impl Welcome {
+    pub fn new(preview: bool, from: Page, cfg: &crate::config::Config) -> Self {
+        Welcome {
+            step: 0,
+            preview,
+            from,
+            backup: preview.then(|| cfg.clone()),
+            ask_mic: !util::microphone_allowed(),
+            model: String::new(),
+            show_all: false,
+            note: String::new(),
+            at_login: util::autostart_enabled(),
+        }
+    }
+
+    fn steps(&self) -> Vec<Step> {
+        let mut s = vec![Step::Languages];
+        if self.ask_mic {
+            s.push(Step::Permission);
+        }
+        s.extend([Step::Model, Step::Try, Step::Done]);
+        s
+    }
+}
+
+/// Strips Handy's inline markup (`<b>`, `<0>`, `<keys/>`), putting `keys`
+/// where `<keys/>` was.
+fn plain(s: &str, keys: &str) -> String {
+    let s = s.replace("<keys/>", keys);
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in s.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+impl App {
+    pub(super) fn open_welcome(&mut self, preview: bool) {
+        let from = if self.page == Page::Welcome { Page::General } else { self.page };
+        self.welcome = Some(Welcome::new(preview, from, &self.cfg));
+        self.page = Page::Welcome;
+        self.capturing = None;
+    }
+
+    /// Ends the welcome; a real run marks the app onboarded.
+    fn close_welcome(&mut self) {
+        let Some(w) = self.welcome.take() else { return };
+        if let Some(cfg) = w.backup {
+            self.cfg = cfg;
+            self.sync_buffers();
+        } else {
+            self.cfg.app.onboarded = true;
+            if w.at_login != util::autostart_enabled() {
+                util::set_autostart(w.at_login);
+                self.autostart = w.at_login;
+            }
+        }
+        self.page = if w.preview { w.from } else { Page::General };
+    }
+
+    pub(super) fn welcome_previewing(&self) -> bool {
+        self.welcome.as_ref().is_some_and(|w| w.preview)
+    }
+
+    /// The whole window while the welcome runs.
+    pub(super) fn page_welcome(&mut self, ui: &mut egui::Ui) {
+        if self.welcome.is_none() {
+            self.welcome = Some(Welcome::new(false, Page::General, &self.cfg));
+        }
+        self.catalog();
+        let (steps, step_i) = {
+            let w = self.welcome.as_ref().unwrap();
+            (w.steps(), w.step.min(w.steps().len() - 1))
+        };
+        let step = steps[step_i];
+        let pl = ui::p(ui);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let w = (ui.available_width() - 48.0).min(W);
+            let pad = ((ui.available_width() - w) / 2.0).max(24.0);
+            ui.horizontal_top(|ui| {
+                ui.add_space(pad);
+                ui::column(ui, |ui| {
+                    ui.set_width(w);
+                    ui.add_space(28.0);
+                    // Progress: dots and "Step n of m".
+                    ui.horizontal(|ui| {
+                        for i in 0..steps.len() {
+                            let (r, _) = ui.allocate_exact_size(vec2(if i == step_i { 22.0 } else { 8.0 }, 8.0), egui::Sense::hover());
+                            let c = if i <= step_i { ACCENT } else { pl.stroke };
+                            ui.painter().rect_filled(r, 4.0, c);
+                        }
+                        ui.add_space(6.0);
+                        let n = (step_i + 1).to_string();
+                        let count = steps.len().to_string();
+                        ui.label(RichText::new(trf("Step {{step}} of {{count}}", &[("step", &n), ("count", &count)])).small().color(pl.weak));
+                        if self.welcome_previewing() {
+                            ui.with_layout(ui::trail(Align::Center), |ui| {
+                                ui::chip(ui, "Preview", ACCENT).on_hover_text(tr("Nothing you choose here is saved"));
+                            });
+                        }
+                    });
+                    ui.add_space(22.0);
+                    let ok = match step {
+                        Step::Languages => self.welcome_languages(ui),
+                        Step::Permission => self.welcome_permission(ui),
+                        Step::Model => self.welcome_model(ui),
+                        Step::Try => self.welcome_try(ui),
+                        Step::Done => self.welcome_done(ui),
+                    };
+                    ui.add_space(20.0);
+                    self.welcome_shell(ui, step, step_i, ok);
+                    ui.add_space(24.0);
+                });
+            });
+        });
+    }
+
+    fn heading(ui: &mut egui::Ui, title: &str, sub: &str) {
+        ui.label(RichText::new(title).size(26.0).strong());
+        ui.add_space(4.0);
+        if !sub.is_empty() {
+            ui.label(RichText::new(sub).size(15.0).color(ui::weak(ui)));
+        }
+        ui.add_space(18.0);
+    }
+
+    /// Back and Continue; `ok` is the hint that blocks Continue, if any.
+    fn welcome_shell(&mut self, ui: &mut egui::Ui, step: Step, i: usize, ok: Result<(), String>) {
+        let mut next = false;
+        let mut back = false;
+        ui.horizontal(|ui| {
+            if i > 0 && step != Step::Done && ui.add(egui::Button::new(tr("Back")).min_size(vec2(90.0, 34.0))).clicked() {
+                back = true;
+            }
+            ui.with_layout(ui::trail(Align::Center), |ui| {
+                let label = match step {
+                    Step::Model => self.model_button_label(),
+                    Step::Try => tr("Finish"),
+                    Step::Done => tr("Done"),
+                    _ => tr("Continue"),
+                };
+                let b = egui::Button::new(RichText::new(label).strong().color(Color32::WHITE)).fill(ACCENT).min_size(vec2(130.0, 36.0));
+                if ui.add_enabled(ok.is_ok(), b).clicked() {
+                    next = true;
+                }
+                if step == Step::Try && ui.add(egui::Button::new(tr("Skip")).frame(false)).clicked() {
+                    next = true;
+                }
+                if let Err(hint) = &ok {
+                    ui.label(RichText::new(hint).small().color(ui::weak(ui)));
+                }
+            });
+        });
+        let w = self.welcome.as_mut().unwrap();
+        if back {
+            w.step = i.saturating_sub(1);
+        }
+        if next {
+            match step {
+                Step::Model => {
+                    self.start_welcome_download();
+                    self.welcome.as_mut().unwrap().step = i + 1;
+                }
+                Step::Done => self.close_welcome(),
+                _ => w.step = i + 1,
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ steps
+
+    fn welcome_languages(&mut self, ui: &mut egui::Ui) -> Result<(), String> {
+        Self::heading(ui, &tr("Speak instead of typing, in any app"), &tr("Pick the languages you will dictate in"));
+        let rec = self.recommendable_languages();
+        ui::card(ui, "Languages", |ui| {
+            ui.add_space(8.0);
+            self.language_list(ui, &rec);
+            ui.add_space(8.0);
+        });
+        let spoken = self.cfg.transcription.spoken_languages.clone();
+        let chinese: Vec<String> = spoken.iter().filter(|l| l.starts_with("zh") || *l == "yue").map(|l| lang_label(l)).collect();
+        if !chinese.is_empty() {
+            ui::card(ui, "", |ui| {
+                ui::row(ui, "Chinese characters", trf("You speak {{languages}}. Which characters should hasty write?", &[("languages", &chinese.join(", "))]), |ui| {
+                    let t = &mut self.cfg.transcription.chinese_script;
+                    if t == "as_transcribed" {
+                        *t = "simplified".into();
+                    }
+                    ui::choice(ui, "zh-script", t, &[("simplified", "Simplified"), ("traditional_tw", "Taiwan"), ("traditional_hk", "Hong Kong")]);
+                });
+            });
+        }
+        let mut lang_changed = false;
+        ui::card(ui, "", |ui| {
+            let shown = i18n::native_name(&self.cfg.app.language).to_string();
+            let desc = plain(&trf("Menus in <b>{{language}}</b>", &[("language", &shown)]), "");
+            ui::row(ui, "App language", desc, |ui| {
+                let before = self.cfg.app.language.clone();
+                egui::ComboBox::from_id_salt("welcome-app-lang").selected_text(shown).width(ui::CTRL_W).height(360.0).show_ui(ui, |ui| {
+                    for c in i18n::CODES {
+                        ui.selectable_value(&mut self.cfg.app.language, c.to_string(), i18n::native_name(c));
+                    }
+                });
+                lang_changed = before != self.cfg.app.language;
+            });
+        });
+        if lang_changed {
+            i18n::init(&self.cfg.app.language);
+            let ctx = ui.ctx().clone();
+            self.load_fonts(&ctx, false);
+        }
+        if spoken.is_empty() {
+            return Err(tr("Pick at least one language"));
+        }
+        Ok(())
+    }
+
+    fn welcome_permission(&mut self, ui: &mut egui::Ui) -> Result<(), String> {
+        Self::heading(ui, &tr("One permission, then you're set"), &tr("Windows asks before any app can listen."));
+        let allowed = util::microphone_allowed();
+        ui::card(ui, "", |ui| {
+            ui::row(ui, "Microphone", "So hasty can hear you. Audio is turned into text on this computer and never uploaded.", |ui| {
+                if allowed {
+                    ui.label(RichText::new(format!("✔ {}", tr("Allowed"))).strong().color(GOOD));
+                } else {
+                    if ui::accent_button(ui, "Open settings").clicked() {
+                        util::open_microphone_settings();
+                    }
+                    ui.label(RichText::new(tr("Waiting")).color(ui::weak(ui)));
+                    ui.add(egui::Spinner::new());
+                }
+            });
+            if !allowed {
+                ui::note(ui, "Turn on microphone access in Windows Settings, then come back here.");
+                ui.add_space(8.0);
+            }
+        });
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+        if allowed {
+            Ok(())
+        } else {
+            Err(tr("Allow the microphone to continue"))
+        }
+    }
+
+    fn welcome_model(&mut self, ui: &mut egui::Ui) -> Result<(), String> {
+        Self::heading(ui, &tr("Choose a speech model"), &tr("The speech model turns your speech into text, right on this computer"));
+        let picks = self.picks();
+        let langs = self.grading_languages();
+        let cpu = self.cfg.engine.accelerator == "cpu";
+        let catalog = self.catalog.clone();
+        let w = self.welcome.as_mut().unwrap();
+        if w.model.is_empty() || !catalog.iter().any(|e| e.id == w.model) {
+            w.model = picks.iter().find(|p| p.roles.contains(&"best")).or(picks.first()).map(|p| p.id.clone()).unwrap_or_default();
+        }
+        let mut list: Vec<(&catalog::Entry, &str)> = Vec::new();
+        for role in ["best", "fast", "accurate"] {
+            if let Some(p) = picks.iter().find(|p| p.roles.contains(&role)) {
+                if let Some(e) = catalog.iter().find(|e| e.id == p.id) {
+                    if !list.iter().any(|(x, _)| x.id == e.id) {
+                        list.push((e, role));
+                    }
+                }
+            }
+        }
+        let curated: Vec<&catalog::Entry> = catalog.iter().filter(|e| e.curated && !list.iter().any(|(x, _)| x.id == e.id)).collect();
+        if w.show_all {
+            list.extend(curated.iter().map(|e| (*e, "")));
+        }
+        let mut chosen = None;
+        for (e, role) in &list {
+            let line = match *role {
+                "best" => tr("The best balance of speed and accuracy for your languages"),
+                "fast" => tr("Quicker, with a few more mistakes"),
+                "accurate" => tr("Fewest mistakes, but slower"),
+                _ => e.description.clone(),
+            };
+            if model_card(ui, e, &line, w.model == e.id, &langs, cpu) {
+                chosen = Some(e.id.clone());
+            }
+        }
+        if let Some(id) = chosen {
+            w.model = id;
+        }
+        if !w.show_all && !curated.is_empty() {
+            let n = (list.len() + curated.len()).to_string();
+            if ui.add(egui::Button::new(RichText::new(trf("Show all {{count}} models", &[("count", &n)])).color(ACCENT)).frame(false)).clicked() {
+                w.show_all = true;
+            }
+        }
+        let installed = catalog.iter().find(|e| e.id == w.model).is_some_and(|e| e.installed());
+        if !installed && !w.preview {
+            ui.add_space(4.0);
+            ui::note(ui, "Downloads while you finish setup");
+        }
+        if w.model.is_empty() {
+            return Err(tr("Failed to select model"));
+        }
+        Ok(())
+    }
+
+    fn model_button_label(&self) -> String {
+        let Some(w) = &self.welcome else { return tr("Continue") };
+        match self.catalog.iter().find(|e| e.id == w.model) {
+            Some(e) if !e.installed() && !self.downloads.contains_key(&e.id) => trf("Download {{size}}", &[("size", &catalog::human_size(e.size))]),
+            _ => tr("Continue"),
+        }
+    }
+
+    /// Starts the chosen model's download, or switches to it when it is
+    /// already here. A preview only pretends.
+    fn start_welcome_download(&mut self) {
+        let Some(w) = &self.welcome else { return };
+        if w.preview {
+            return;
+        }
+        let Some(e) = self.catalog.iter().find(|e| e.id == w.model).cloned() else { return };
+        if e.installed() {
+            self.cfg.engine.model = e.config_value();
+        } else if !self.downloads.contains_key(&e.id) {
+            self.downloads.insert(e.id.clone(), catalog::Download::start(&e));
+            self.use_after.insert(e.id.clone());
+        }
+        if e.needs_detector() && self.cfg.transcription.spoken_languages.len() > 1 {
+            if let Some(d) = catalog::detector() {
+                if !d.installed() && !self.downloads.contains_key(&d.id) {
+                    self.downloads.insert(d.id.clone(), catalog::Download::start(&d));
+                }
+            }
+        }
+    }
+
+    /// The chosen model's download, as Handy's card under the try step.
+    fn download_status(&self, ui: &mut egui::Ui) {
+        let Some(w) = &self.welcome else { return };
+        let Some(e) = self.catalog.iter().find(|e| e.id == w.model) else { return };
+        ui::card(ui, "", |ui| {
+            ui.add_space(10.0);
+            if let Some(d) = self.downloads.get(&e.id) {
+                let got = d.received();
+                let frac = if d.total > 0 { got as f32 / d.total as f32 } else { 0.0 };
+                if matches!(d.status(), catalog::Status::Verifying) {
+                    ui.label(RichText::new(trf("Checking {{name}}", &[("name", &e.name)])).strong());
+                    ui::note(ui, "Making sure the download is complete");
+                } else {
+                    ui.label(RichText::new(trf("Downloading {{name}}", &[("name", &e.name)])).strong());
+                    let done = catalog::human_size(got);
+                    let total = catalog::human_size(d.total);
+                    ui::note(ui, trf("{{done}} of {{total}}", &[("done", &done), ("total", &total)]));
+                }
+                ui.add(egui::ProgressBar::new(frac).desired_height(6.0).fill(ACCENT));
+                ui.ctx().request_repaint_after(Duration::from_millis(250));
+            } else if e.installed() {
+                ui.label(RichText::new(format!("✔ {}", trf("{{name}} is ready", &[("name", &e.name)]))).strong().color(GOOD));
+            } else if w.preview {
+                ui.label(RichText::new(trf("Downloading {{name}}", &[("name", &e.name)])).strong());
+                ui::note(ui, "Nothing you choose here is saved");
+            } else {
+                ui.label(RichText::new(trf("{{name}} stopped downloading", &[("name", &e.name)])).strong().color(DANGER));
+                ui::note(ui, "Retry picks up where it stopped");
+            }
+            ui.add_space(10.0);
+        });
+    }
+
+    fn welcome_try(&mut self, ui: &mut egui::Ui) -> Result<(), String> {
+        Self::heading(ui, &tr("Give it a try!"), &tr("Talk in any app, with one shortcut"));
+        self.download_status(ui);
+        ui::card(ui, "", |ui| {
+            self.hotkey(ui, "transcribe", "Your shortcut is", "");
+        });
+        let keys = ui::pretty_keys(&self.cfg.hotkeys.transcribe);
+        let hold = self.cfg.hotkeys.mode != "toggle";
+        let steps = if hold {
+            [plain(&tr("Click where you’d type."), ""), plain(&tr("Hold your shortcut and talk."), ""), plain(&tr("Let go, and your words appear."), "")]
+        } else {
+            [plain(&tr("Click where you’d type."), ""), plain(&tr("Tap your shortcut and talk."), ""), plain(&tr("Tap again, and your words appear."), "")]
+        };
+        ui.horizontal_wrapped(|ui| {
+            for (i, s) in steps.iter().enumerate() {
+                ui.label(RichText::new(format!("{}", i + 1)).strong().color(ACCENT));
+                ui.label(s);
+                ui.add_space(8.0);
+            }
+        });
+        ui.add_space(10.0);
+        let pl = ui::p(ui);
+        let w = self.welcome.as_mut().unwrap();
+        egui::Frame::new()
+            .fill(pl.card)
+            .stroke(Stroke::new(1.0, pl.stroke))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(tr("Note")).small().strong().color(pl.weak));
+                ui.add(egui::TextEdit::multiline(&mut w.note).hint_text(tr("New note")).desired_rows(5).desired_width(f32::INFINITY).frame(egui::Frame::NONE));
+            });
+        ui.add_space(8.0);
+        let tip = if w.note.trim().is_empty() {
+            plain(&tr(if hold { "Hold <keys/> and talk." } else { "Now tap <keys/> once, then talk." }), &keys)
+        } else {
+            tr("You got it! Give me five")
+        };
+        ui.label(RichText::new(tip).color(if w.note.trim().is_empty() { ui::weak(ui) } else { GOOD }));
+        Ok(())
+    }
+
+    fn welcome_done(&mut self, ui: &mut egui::Ui) -> Result<(), String> {
+        let keys = ui::pretty_keys(&self.cfg.hotkeys.transcribe);
+        let sub = if self.cfg.app.show_tray_icon {
+            plain(&tr("hasty's in your system tray now. Hold or tap <keys/> in any app to talk."), &keys)
+        } else {
+            plain(&tr("Hold or tap <keys/> in any app to talk."), &keys)
+        };
+        Self::heading(ui, &tr("You're all set"), &sub);
+        let langs: Vec<String> = self.cfg.transcription.spoken_languages.iter().map(|l| lang_label(l)).collect();
+        let model = {
+            let w = self.welcome.as_ref().unwrap();
+            self.catalog.iter().find(|e| e.id == w.model).map(|e| e.name.clone()).unwrap_or_else(|| ui::short_model(&self.cfg.engine.model))
+        };
+        let mut go = None;
+        ui::card(ui, "", |ui| {
+            ui::row(ui, "Languages", langs.join(", "), |ui| {
+                if ui.button(tr("Change")).clicked() {
+                    go = Some(Step::Languages);
+                }
+            });
+            ui::row(ui, "Speech model", model, |ui| {
+                if ui.button(tr("Change")).clicked() {
+                    go = Some(Step::Model);
+                }
+            });
+            ui::row(ui, "Shortcut", keys.clone(), |ui| {
+                if ui.button(tr("Change")).clicked() {
+                    go = Some(Step::Try);
+                }
+            });
+            let w = self.welcome.as_mut().unwrap();
+            ui::toggle(ui, "Start hasty when I log in", "", &mut w.at_login);
+        });
+        ui::note(ui, "You can change these later in Settings");
+        if let Some(step) = go {
+            let w = self.welcome.as_mut().unwrap();
+            w.step = w.steps().iter().position(|s| *s == step).unwrap_or(0);
+        }
+        Ok(())
+    }
+}
+
+/// A model as a radio card: name, one line, grade, speed and size.
+fn model_card(ui: &mut egui::Ui, e: &catalog::Entry, line: &str, selected: bool, langs: &[String], cpu: bool) -> bool {
+    let pl = ui::p(ui);
+    let stroke = if selected { Stroke::new(2.0, ACCENT) } else { Stroke::new(1.0, pl.stroke) };
+    let r = egui::Frame::new()
+        .fill(pl.card)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (dot, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
+                ui.painter().circle_stroke(dot.center(), 8.0, Stroke::new(1.5, if selected { ACCENT } else { pl.weak }));
+                if selected {
+                    ui.painter().circle_filled(dot.center(), 4.5, ACCENT);
+                }
+                ui::column(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&e.name).strong().size(15.0));
+                        if e.installed() {
+                            ui::chip(ui, "Downloaded", GOOD);
+                        }
+                    });
+                    if !line.is_empty() {
+                        ui::wrapped(ui, RichText::new(line).color(pl.weak), false);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 14.0;
+                        grade_badge(ui, e, langs);
+                        speed_bars(ui, e, cpu);
+                        ui.label(RichText::new(catalog::human_size(e.size)).small().color(pl.weak));
+                    });
+                });
+            });
+        });
+    ui.add_space(8.0);
+    r.response.interact(egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}

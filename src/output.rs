@@ -135,6 +135,7 @@ fn submit_key(key: &str) {
     match key {
         "ctrl_enter" => chord(&[VK_CONTROL], VK_RETURN),
         "shift_enter" => chord(&[VK_SHIFT], VK_RETURN),
+        "super_enter" => chord(&[VK_LWIN], VK_RETURN),
         _ => chord(&[], VK_RETURN),
     }
 }

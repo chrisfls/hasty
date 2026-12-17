@@ -132,10 +132,6 @@ pub fn is_multilingual(languages: &[String]) -> bool {
     languages.iter().skip(1).any(|l| canonical(l) != canonical(&languages[0]))
 }
 
-pub fn needs_detector(m: &ModelLanguages) -> bool {
-    !m.detects && is_multilingual(m.languages)
-}
-
 pub fn auto_language(m: &ModelLanguages, preferred: &[String], labels: &[String]) -> Auto {
     if m.detects {
         return Auto::Native;
