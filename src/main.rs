@@ -1,0 +1,74 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod audio;
+mod config;
+mod engine;
+mod history;
+mod hotkey;
+mod output;
+mod overlay;
+mod postprocess;
+mod sound;
+mod text;
+mod tray;
+mod util;
+mod worker;
+
+use config::Config;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        util::attach_console();
+        std::process::exit(cli(&args));
+    }
+    if !util::single_instance() {
+        return;
+    }
+    let cfg = Config::load().unwrap_or_else(|e| {
+        log!("config error: {e}; using defaults");
+        Config::default()
+    });
+    log!("lesto {} starting", env!("CARGO_PKG_VERSION"));
+    tray::run(cfg);
+}
+
+fn cli(args: &[String]) -> i32 {
+    match args[0].as_str() {
+        "devices" => {
+            engine::list_devices();
+            0
+        }
+        "transcribe" if args.len() >= 2 => {
+            let cfg = Config::load().unwrap_or_default();
+            let pcm = match audio::read_wav(&args[1]) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 1;
+                }
+            };
+            let mut eng = engine::Engine::new();
+            match eng.transcribe(&cfg, &pcm) {
+                Ok(t) => {
+                    let t = text::clean(&t, &cfg);
+                    println!("{t}");
+                    if args.iter().any(|a| a == "--post") {
+                        println!("--- post-processed ---\n{}", postprocess::run(&cfg, &t));
+                    }
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+        _ => {
+            eprintln!(
+                "usage:\n  lesto                 run in the tray\n  lesto devices         list compute devices\n  lesto transcribe <wav> [--post]"
+            );
+            2
+        }
+    }
+}

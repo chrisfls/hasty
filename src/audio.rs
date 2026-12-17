@@ -1,0 +1,130 @@
+//! Microphone capture. The stream exists only while recording, so the mic
+//! indicator stays off and no audio thread runs while idle.
+
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+use crate::engine::SAMPLE_RATE;
+
+/// Last input level (RMS, f32 bits) for the overlay meter.
+pub static LEVEL: AtomicU32 = AtomicU32::new(0);
+
+pub fn level() -> f32 {
+    f32::from_bits(LEVEL.load(Ordering::Relaxed))
+}
+
+pub struct Recording {
+    stream: cpal::Stream,
+    buf: Arc<Mutex<Vec<f32>>>,
+    rate: u32,
+}
+
+pub fn start(device_name: &str) -> Result<Recording, String> {
+    let host = cpal::default_host();
+    let device = if device_name.is_empty() {
+        host.default_input_device()
+    } else {
+        host.input_devices()
+            .ok()
+            .and_then(|mut it| it.find(|d| d.name().map(|n| n.contains(device_name)).unwrap_or(false)))
+            .or_else(|| host.default_input_device())
+    }
+    .ok_or("no microphone")?;
+    let config = device.default_input_config().map_err(|e| e.to_string())?;
+    let rate = config.sample_rate().0;
+    let channels = config.channels() as usize;
+    let buf = Arc::new(Mutex::new(Vec::<f32>::with_capacity(rate as usize * 30)));
+
+    let sink = buf.clone();
+    let push = move |mono: &mut dyn Iterator<Item = f32>| {
+        let mut b = sink.lock().unwrap();
+        let start = b.len();
+        b.extend(mono);
+        let new = &b[start..];
+        if !new.is_empty() {
+            let rms = (new.iter().map(|s| s * s).sum::<f32>() / new.len() as f32).sqrt();
+            LEVEL.store(rms.to_bits(), Ordering::Relaxed);
+        }
+    };
+    let err = |e| crate::log!("audio stream error: {e}");
+    let cfg: cpal::StreamConfig = config.clone().into();
+    // Average all channels into mono.
+    let stream = match config.sample_format() {
+        cpal::SampleFormat::F32 => device.build_input_stream(
+            &cfg,
+            move |d: &[f32], _: &_| push(&mut d.chunks(channels).map(|f| f.iter().sum::<f32>() / channels as f32)),
+            err,
+            None,
+        ),
+        cpal::SampleFormat::I16 => device.build_input_stream(
+            &cfg,
+            move |d: &[i16], _: &_| {
+                push(&mut d.chunks(channels).map(|f| f.iter().map(|&s| s as f32 / 32768.0).sum::<f32>() / channels as f32))
+            },
+            err,
+            None,
+        ),
+        f => return Err(format!("unsupported sample format {f:?}")),
+    }
+    .map_err(|e| e.to_string())?;
+    stream.play().map_err(|e| e.to_string())?;
+    Ok(Recording { stream, buf, rate })
+}
+
+impl Recording {
+    /// Stops the mic and returns 16 kHz mono PCM.
+    pub fn finish(self) -> Vec<f32> {
+        drop(self.stream);
+        LEVEL.store(0, Ordering::Relaxed);
+        let pcm = std::mem::take(&mut *self.buf.lock().unwrap());
+        resample(&pcm, self.rate as usize, SAMPLE_RATE)
+    }
+}
+
+/// Windowed-sinc resampler. Enough quality for speech, no dependency.
+pub fn resample(x: &[f32], from: usize, to: usize) -> Vec<f32> {
+    if from == to || x.is_empty() {
+        return x.to_vec();
+    }
+    let ratio = to as f64 / from as f64;
+    let cutoff = ratio.min(1.0) * 0.95;
+    let half = 16i64; // taps on each side, in input samples scaled by cutoff
+    let width = (half as f64 / cutoff).ceil() as i64;
+    let n_out = (x.len() as f64 * ratio) as usize;
+    let mut out = Vec::with_capacity(n_out);
+    for i in 0..n_out {
+        let center = i as f64 / ratio;
+        let c = center.floor() as i64;
+        let (mut acc, mut norm) = (0.0f64, 0.0f64);
+        for j in (c - width + 1)..=(c + width) {
+            if j < 0 || j as usize >= x.len() {
+                continue;
+            }
+            let t = (j as f64 - center) * cutoff;
+            let sinc = if t.abs() < 1e-9 { 1.0 } else { (std::f64::consts::PI * t).sin() / (std::f64::consts::PI * t) };
+            let w = 0.5 + 0.5 * (std::f64::consts::PI * t / half as f64).cos(); // Hann
+            let k = if t.abs() >= half as f64 { 0.0 } else { sinc * w };
+            acc += x[j as usize] as f64 * k;
+            norm += k;
+        }
+        out.push(if norm.abs() > 1e-9 { (acc / norm) as f32 } else { 0.0 });
+    }
+    out
+}
+
+pub fn read_wav(path: &str) -> Result<Vec<f32>, String> {
+    let mut r = hound::WavReader::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let spec = r.spec();
+    let ch = spec.channels as usize;
+    let raw: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => r.samples::<f32>().map(|s| s.unwrap_or(0.0)).collect(),
+        hound::SampleFormat::Int => {
+            let scale = (1u64 << (spec.bits_per_sample - 1)) as f32;
+            r.samples::<i32>().map(|s| s.unwrap_or(0) as f32 / scale).collect()
+        }
+    };
+    let mono: Vec<f32> = raw.chunks(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect();
+    Ok(resample(&mono, spec.sample_rate as usize, SAMPLE_RATE))
+}

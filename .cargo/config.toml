@@ -1,0 +1,3 @@
+[env]
+# Prebuilt transcribe.cpp (import lib + DLLs). See README.
+TRANSCRIBE_DIR = { value = "vendor/transcribe", relative = true }

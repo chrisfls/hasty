@@ -1,0 +1,43 @@
+[package]
+name = "lesto"
+version = "0.1.0"
+edition = "2021"
+description = "Push-to-talk local dictation for Windows with a tiny footprint. A Handy clone without a webview."
+license = "MIT"
+
+[dependencies]
+# Speech-to-text engine (ggml). Linked against the prebuilt DLLs in
+# vendor/transcribe via TRANSCRIBE_DIR (.cargo/config.toml), so no cmake,
+# no Vulkan SDK and no C++ build.
+transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["dynamic-backends", "vulkan"] }
+cpal = "0.16"
+arboard = { version = "3", default-features = false }
+tray-icon = { version = "0.21", default-features = false }
+serde = { version = "1", features = ["derive"] }
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
+toml_edit = "0.23"
+hound = "3.5"
+
+[dependencies.windows]
+version = "0.61"
+features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Media_Audio",
+  "Win32_Security",
+  "Win32_System_Console",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Registry",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
