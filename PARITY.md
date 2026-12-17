@@ -22,7 +22,7 @@ Each row names the hasty key in `config.toml`, so the panel and the text file st
 | Start hidden | — | ➖ | hasty has no main window; it always starts in the tray |
 | Show tray icon | `app.show_tray_icon` | ✅ | |
 | App language (UI translation) | — | ❌ | The panel is English only |
-| Theme (system / light / dark) | — | ❌ | The panel follows the system theme |
+| Theme (system / light / dark) | `app.theme` | ✅ | |
 | Update checks, what's new | — | ➖ | No updater yet |
 
 ## Sound and microphone
@@ -33,7 +33,7 @@ Each row names the hasty key in `config.toml`, so the panel and the text file st
 | Mic channel | — | ❌ | Picks one channel of a multi-channel interface |
 | Clamshell microphone | — | ➖ | macOS laptops only |
 | Always-on microphone | `audio.always_on` | ✅ | |
-| Keep mic open between takes (30 s) | — | ❌ | Middle ground between on demand and always on |
+| Keep mic open between takes (30 s) | `audio.keep_open` | ✅ | |
 | AirPods mode | — | ➖ | macOS only |
 | Mute while recording | `audio.mute_while_recording` | ✅ | Windows only for now |
 | Extra recording buffer | `audio.extra_buffer_ms` | ✅ | |
@@ -95,7 +95,7 @@ Each row names the hasty key in `config.toml`, so the panel and the text file st
 | History limit | `history.limit` | ✅ | |
 | Recording retention | `history.keep_recordings` | ✅ | |
 | Copy, delete, play, open folder | panel | ✅ | |
-| Star an entry so it is never pruned | — | ❌ | |
+| Star an entry so it is never pruned | panel, `starred.txt` | ✅ | Keeps its recording too |
 | Retry a transcription | — | ❌ | Needs the recording kept |
 | Transcribe an audio file | — | ❌ | |
 
@@ -105,11 +105,11 @@ Each row names the hasty key in `config.toml`, so the panel and the text file st
 |---|---|---|---|
 | Log level | `app.log_level` | ✅ | |
 | Open log and data folders | panel | ✅ | |
-| Live log viewer | — | ❌ | |
+| Live log viewer | panel | ✅ | Last 200 lines in Advanced |
 | Keyboard diagnostic | — | ❌ | |
 | Experimental features toggle | — | ➖ | Nothing experimental to gate yet |
 | Onboarding | — | ➖ | |
 
 ## Summary
 
-56 of Handy's settings and actions apply to hasty. 38 are done, 2 are partial and 16 are missing.
+56 of Handy's settings and actions apply to hasty. 42 are done, 2 are partial and 12 are missing.

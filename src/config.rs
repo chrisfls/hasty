@@ -35,6 +35,8 @@ pub struct Audio {
     /// Part of the input device name ("" = system default).
     pub microphone: String,
     pub always_on: bool,
+    /// Keeps the mic open for 30 s after a recording, for quick follow-ups.
+    pub keep_open: bool,
     pub mute_while_recording: bool,
     pub extra_buffer_ms: u64,
 }
@@ -103,6 +105,8 @@ pub struct App {
     pub show_tray_icon: bool,
     /// error | info | debug
     pub log_level: String,
+    /// Settings panel colours: system | light | dark
+    pub theme: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

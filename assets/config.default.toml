@@ -15,6 +15,7 @@ hold_threshold_ms = 300
 [audio]
 microphone = ""            # part of the device name; "" = system default
 always_on = false          # keep the mic open between recordings (faster start)
+keep_open = false          # keep the mic open for 30 s after each recording
 mute_while_recording = false  # mute speakers while recording
 extra_buffer_ms = 0        # keep recording this long after you stop
 
@@ -65,6 +66,7 @@ keep_recordings = "never"  # never | preserve_limit | 3d | 2w | 3m
 [app]
 show_tray_icon = true      # when hidden, run hasty again to open the settings
 log_level = "info"         # error | info | debug
+theme = "system"           # settings panel: system | light | dark
 
 [post_process]
 enabled = false            # enables the post-process hotkey

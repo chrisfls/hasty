@@ -90,6 +90,9 @@ struct App {
     catalog: Vec<catalog::Entry>,
     downloads: std::collections::HashMap<String, catalog::Download>,
     show_all_models: bool,
+    applied_theme: String,
+    starred: std::collections::HashSet<String>,
+    show_log: bool,
 }
 
 fn mtime() -> Option<SystemTime> {
@@ -126,6 +129,9 @@ impl App {
             catalog: Vec::new(),
             downloads: Default::default(),
             show_all_models: false,
+            applied_theme: String::new(),
+            starred: history::starred(),
+            show_log: false,
         };
         a.sync_buffers();
         a
@@ -491,6 +497,9 @@ impl App {
                 util::set_autostart(self.autostart);
             }
             toggle(ui, "Show tray icon", "When hidden, run hasty again to open these settings.", &mut self.cfg.app.show_tray_icon);
+            row(ui, "Theme", "Colours of this window.", |ui| {
+                choice(ui, "ui_theme", &mut self.cfg.app.theme, &[("system", "Follow the system"), ("light", "Light"), ("dark", "Dark")]);
+            });
         });
     }
 
@@ -508,6 +517,9 @@ impl App {
                 });
             });
             toggle(ui, "Always-on microphone", "Keeps the mic open between recordings: faster start, but the mic indicator stays on.", &mut a.always_on);
+            if !a.always_on {
+                toggle(ui, "Keep the mic open briefly", "Leaves it open 30 s after each recording, so quick follow-ups start at once.", &mut a.keep_open);
+            }
             toggle(ui, "Mute speakers while recording", "", &mut a.mute_while_recording);
             row(ui, "Extra recording time", "Keeps recording a moment after you stop, so the last word is not cut.", |ui| {
                 number(ui, &mut a.extra_buffer_ms, 0..=2000, "ms");
@@ -1008,7 +1020,9 @@ impl App {
         });
         ui.add_space(4.0);
         let mut delete = None;
+        let mut star = None;
         for (time, text) in &self.history {
+            let is_starred = self.starred.contains(time);
             egui::Frame::new()
                 .fill(card_fill(ui))
                 .stroke(Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color.gamma_multiply(0.6)))
@@ -1018,9 +1032,16 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(friendly_time(time)).small().color(hint_color(ui)));
+                        if is_starred {
+                            ui.label(RichText::new("Starred").small().color(Color32::from_rgb(220, 160, 40)));
+                        }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("Delete").clicked() {
                                 delete = Some(time.clone());
+                            }
+                            let tip = "Starred entries are never pruned.";
+                            if ui.small_button(if is_starred { "Unstar" } else { "Star" }).on_hover_text(tip).clicked() {
+                                star = Some((time.clone(), !is_starred));
                             }
                             if ui.small_button("Copy").clicked() {
                                 ui.ctx().copy_text(text.clone());
@@ -1039,6 +1060,11 @@ impl App {
         if let Some(t) = delete {
             history::delete(&t);
             self.history = history::entries();
+            self.starred = history::starred();
+        }
+        if let Some((t, on)) = star {
+            history::set_starred(&t, on);
+            self.starred = history::starred();
         }
         if self.history.is_empty() {
             ui.add_space(20.0);
@@ -1056,6 +1082,23 @@ impl App {
                     util::open_path(&util::log_path());
                 }
             });
+            toggle(ui, "Show the log here", "The latest lines, updated live.", &mut self.show_log);
+            if self.show_log {
+                let text = std::fs::read_to_string(util::log_path()).unwrap_or_default();
+                let lines: Vec<&str> = text.lines().collect();
+                let tail = lines[lines.len().saturating_sub(200)..].join("\n");
+                egui::Frame::new()
+                    .fill(ui.visuals().extreme_bg_color)
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical().max_height(260.0).stick_to_bottom(true).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(egui::Label::new(RichText::new(tail).monospace().small()).wrap());
+                        });
+                    });
+                ui.add_space(8.0);
+            }
         });
         card(ui, "Files", |ui| {
             row(ui, "Config file", &Config::path().display().to_string(), |ui| {
@@ -1112,6 +1155,14 @@ fn nav_item(ui: &mut egui::Ui, selected: bool, text: &str) -> bool {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.reload_if_changed();
+        if self.applied_theme != self.cfg.app.theme {
+            self.applied_theme = self.cfg.app.theme.clone();
+            ui.ctx().set_theme(match self.applied_theme.as_str() {
+                "light" => egui::ThemePreference::Light,
+                "dark" => egui::ThemePreference::Dark,
+                _ => egui::ThemePreference::System,
+            });
+        }
         let dark = ui.visuals().dark_mode;
         egui::Panel::left("nav")
             .exact_size(NAV_W)

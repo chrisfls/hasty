@@ -30,10 +30,14 @@ pub fn run(mut cfg: Config, rx: Receiver<Msg>) {
     // Open only while recording, unless audio.always_on.
     let mut mic: Option<Mic> = None;
     sync_mic(&cfg, &mut mic, false);
+    let mut last_take = Instant::now();
     loop {
         let msg = match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(m) => m,
             Err(RecvTimeoutError::Timeout) => {
+                if active.is_none() && mic.is_some() && !cfg.audio.always_on && last_take.elapsed() >= KEEP_OPEN {
+                    mic = None;
+                }
                 let idle = cfg.unload_after_secs();
                 if idle.is_some_and(|i| active.is_none() && engine.is_loaded() && engine.last_used.elapsed().as_secs() >= i) {
                     engine.unload();
@@ -62,6 +66,7 @@ pub fn run(mut cfg: Config, rx: Receiver<Msg>) {
                     }
                     stopped(&cfg);
                     sync_mic(&cfg, &mut mic, false);
+                    last_take = Instant::now();
                     log!("recording cancelled");
                 }
             }
@@ -98,6 +103,7 @@ pub fn run(mut cfg: Config, rx: Receiver<Msg>) {
                 Some(a) if a.latched => {
                     let a = active.take().unwrap();
                     finish(&cfg, &mut engine, &mut mic, a);
+                    last_take = Instant::now();
                     drain_keys(&rx, &mut cfg);
                 }
                 Some(_) => {}
@@ -112,6 +118,7 @@ pub fn run(mut cfg: Config, rx: Receiver<Msg>) {
                     if hold {
                         let a = active.take().unwrap();
                         finish(&cfg, &mut engine, &mut mic, a);
+                        last_take = Instant::now();
                         drain_keys(&rx, &mut cfg);
                     } else {
                         a.latched = true;
@@ -126,9 +133,13 @@ fn overlay_on(cfg: &Config) -> bool {
     cfg.feedback.overlay_position != "none"
 }
 
+const KEEP_OPEN: Duration = Duration::from_secs(30);
+
 /// Opens the mic when needed (recording, or always_on) and closes it otherwise.
+/// With keep_open, a mic left open after a take stays until the idle tick
+/// closes it.
 fn sync_mic(cfg: &Config, mic: &mut Option<Mic>, recording: bool) {
-    let want = recording || cfg.audio.always_on;
+    let want = recording || cfg.audio.always_on || (cfg.audio.keep_open && mic.is_some());
     if mic.as_ref().is_some_and(|m| m.device != cfg.audio.microphone) {
         *mic = None;
     }
