@@ -85,6 +85,8 @@ struct App {
     test_output: String,
     test_rx: Option<Receiver<String>>,
     mtime: Option<SystemTime>,
+    /// When the last change hit the disk, for the "Saved" note.
+    saved_at: Option<std::time::Instant>,
 }
 
 fn mtime() -> Option<SystemTime> {
@@ -117,6 +119,7 @@ impl App {
             test_output: String::new(),
             test_rx: None,
             mtime: mtime(),
+            saved_at: None,
         };
         a.sync_buffers();
         a
@@ -140,6 +143,7 @@ impl App {
             Ok(()) => {
                 self.saved = self.cfg.clone();
                 self.error.clear();
+                self.saved_at = Some(std::time::Instant::now());
             }
             Err(e) => self.error = format!("Cannot save: {e}"),
         }
@@ -196,6 +200,16 @@ fn style(ctx: &egui::Context) {
         ] {
             w.corner_radius = CornerRadius::same(6);
         }
+        // A faint outline so text fields, combos and buttons read as one family.
+        let dark = s.visuals.dark_mode;
+        let outline = if dark { Color32::from_gray(58) } else { Color32::from_gray(205) };
+        s.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, outline);
+        s.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, if dark { Color32::from_gray(90) } else { Color32::from_gray(170) });
+        s.visuals.extreme_bg_color = if dark { Color32::from_gray(30) } else { Color32::WHITE };
+        s.visuals.selection.stroke = Stroke::new(1.5, s.visuals.selection.bg_fill.linear_multiply(1.6));
+        s.visuals.handle_shape = egui::style::HandleShape::Circle;
+        s.spacing.slider_rail_height = 4.0;
+        s.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
         s.visuals.window_corner_radius = CornerRadius::same(8);
         s.visuals.menu_corner_radius = CornerRadius::same(8);
     });
@@ -247,8 +261,12 @@ fn row_divider(ui: &mut egui::Ui) {
 
 /// Secondary text under a label; brighter than egui's "weak" so it stays readable.
 fn hint_label(ui: &mut egui::Ui, hint: &str) {
-    let color = if ui.visuals().dark_mode { Color32::from_gray(150) } else { Color32::from_gray(95) };
+    let color = hint_color(ui);
     ui.label(RichText::new(hint).small().color(color));
+}
+
+fn hint_color(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode { Color32::from_gray(150) } else { Color32::from_gray(95) }
 }
 
 /// Label and hint on the left, the control right-aligned.
@@ -256,6 +274,8 @@ fn row(ui: &mut egui::Ui, label: &str, hint: &str, add: impl FnOnce(&mut egui::U
     row_divider(ui);
     ui.add_space(8.0);
     ui.horizontal(|ui| {
+        // Same height with or without a hint, so rows keep one rhythm.
+        ui.set_min_height(38.0);
         let text_w = (ui.available_width() - CTRL_W - 16.0).max(150.0);
         if hint.is_empty() {
             ui.label(RichText::new(label).strong());
@@ -287,7 +307,8 @@ fn row_wide(ui: &mut egui::Ui, label: &str, hint: &str, add: impl FnOnce(&mut eg
 
 /// An iOS-style switch.
 fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(40.0, 22.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 22.0), Sense::click());
+    let mut resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
@@ -326,11 +347,14 @@ fn text_field(ui: &mut egui::Ui, value: &mut String, hint: &str) -> egui::Respon
 
 /// A number box with its unit, the unit outside the box.
 fn number<T: egui::emath::Numeric>(ui: &mut egui::Ui, v: &mut T, range: std::ops::RangeInclusive<T>, unit: &str) {
-    if !unit.is_empty() {
-        ui.label(RichText::new(unit).weak());
-    }
-    ui.add_sized([90.0, 30.0], egui::DragValue::new(v).range(range));
+    // A fixed-width unit column keeps every number box on the same edge.
+    ui.add_sized([UNIT_W, 30.0], egui::Label::new(RichText::new(unit).color(hint_color(ui))));
+    ui.add_sized([96.0, 30.0], egui::DragValue::new(v).range(range).speed(1.0))
+        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+        .on_hover_text("Drag or type a value");
 }
+
+const UNIT_W: f32 = 22.0;
 
 fn danger_button(ui: &mut egui::Ui, text: &str) -> bool {
     ui.add(egui::Button::new(RichText::new(text).color(Color32::from_rgb(225, 85, 75)))).clicked()
@@ -364,6 +388,17 @@ fn pretty_keys(s: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" + ")
+}
+
+/// "2026-12-17 07:11:54" → "Today, 07:11", older ones keep the date.
+fn friendly_time(t: &str) -> String {
+    let (date, clock) = t.split_once(' ').unwrap_or((t, ""));
+    let hm = clock.get(..5).unwrap_or(clock);
+    if util::now_string().starts_with(date) {
+        format!("Today, {hm}")
+    } else {
+        format!("{date}, {hm}")
+    }
 }
 
 fn short_model(m: &str) -> String {
@@ -505,7 +540,8 @@ impl App {
                     });
                 }
                 row(ui, "Volume", "", |ui| {
-                    ui.label(RichText::new(format!("{:.0}%", f.volume * 100.0)).weak());
+                    let pct = RichText::new(format!("{:.0}%", f.volume * 100.0)).color(hint_color(ui));
+                    ui.add_sized([40.0, 30.0], egui::Label::new(pct));
                     ui.add(egui::Slider::new(&mut f.volume, 0.0..=1.0).show_value(false));
                 });
             }
@@ -850,7 +886,7 @@ impl App {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(time).small().weak());
+                        ui.label(RichText::new(friendly_time(time)).small().color(hint_color(ui)));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("Delete").clicked() {
                                 delete = Some(time.clone());
@@ -865,7 +901,7 @@ impl App {
                             }
                         });
                     });
-                    ui.label(text);
+                    ui.label(RichText::new(text).color(ui.visuals().strong_text_color()));
                 });
             ui.add_space(8.0);
         }
@@ -885,7 +921,7 @@ impl App {
                 choice(ui, "log", &mut self.cfg.app.log_level, &[("error", "Errors only"), ("info", "Info"), ("debug", "Debug")]);
             });
             row(ui, "Log file", "", |ui| {
-                if ui.button("Open log").clicked() {
+                if ui.button("Open").clicked() {
                     util::open_path(&util::log_path());
                 }
             });
@@ -923,6 +959,7 @@ impl App {
 /// A full-width, left-aligned nav entry.
 fn nav_item(ui: &mut egui::Ui, selected: bool, text: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let v = ui.visuals();
     let fill = if selected {
         v.selection.bg_fill.gamma_multiply(0.35)
@@ -980,7 +1017,21 @@ impl eframe::App for App {
                             ui.set_width(w);
                             ui.add_space(22.0);
                             let title = PAGES.iter().find(|(p, ..)| *p == self.page).map(|(_, n, _)| *n).unwrap_or("");
-                            ui.label(RichText::new(title).heading().strong());
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(title).heading().strong());
+                                // A quiet "Saved" that fades out, so changes feel acknowledged.
+                                if let Some(at) = self.saved_at {
+                                    let age = at.elapsed().as_secs_f32();
+                                    if age < 2.0 {
+                                        let a = (1.0 - (age - 1.2).max(0.0) / 0.8).clamp(0.0, 1.0);
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            let c = Color32::from_rgb(80, 170, 90).gamma_multiply(a);
+                                            ui.label(RichText::new("Saved").small().color(c));
+                                        });
+                                        ui.ctx().request_repaint();
+                                    }
+                                }
+                            });
                             ui.add_space(8.0);
                             if !self.error.is_empty() {
                                 egui::Frame::new()
