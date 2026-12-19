@@ -23,9 +23,7 @@ irm https://raw.githubusercontent.com/chrisfls/hasty/master/install.ps1 | iex
 
 It installs the newest release into `%LOCALAPPDATA%\Programs\hasty` for the current
 user (no administrator rights), adds it to PATH and the Start menu, and starts hasty.
-Run it again to update. While the repository is private, the plain download fails and
-the script downloads through the GitHub CLI instead (`gh auth login` first); then run
-a local copy of the script, `.\install.ps1`, since `irm` cannot read a private file.
+Run it again to update.
 
 `install.ps1 -Version v0.1.0 -Dir <folder> -Zip <file> -NoPath -NoShortcut -NoStart`
 covers the other cases. `uninstall.ps1` removes everything but your settings,

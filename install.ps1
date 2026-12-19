@@ -9,9 +9,7 @@
     Running it again updates hasty in place; settings, history and models in
     %APPDATA%\hasty are kept.
 
-    The release comes from https://github.com/chrisfls/hasty/releases. When the
-    plain download fails (a private repository, a rate limit) and the GitHub CLI
-    `gh` is installed and signed in, the script downloads through `gh`.
+    The release comes from https://github.com/chrisfls/hasty/releases.
 
 .EXAMPLE
     irm https://raw.githubusercontent.com/chrisfls/hasty/master/install.ps1 | iex
@@ -40,47 +38,25 @@ function Write-Step([string]$Text) { Write-Host "==> $Text" -ForegroundColor Cya
 
 function Get-AssetName([string]$Tag) { "hasty-$Tag-windows-x64.zip" }
 
-# Downloads the release zip into $Into and returns its path. Tries a plain
-# HTTPS download first, then the GitHub CLI.
+# Downloads the release zip (and its checksum) into $Into and returns its path.
 function Get-Release([string]$Tag, [string]$Into) {
     $headers = @{ 'User-Agent' = 'hasty-installer'; 'Accept' = 'application/vnd.github+json' }
-    $plainError = $null
-    try {
-        if ($Tag) {
-            $api = "https://api.github.com/repos/$Repo/releases/tags/$Tag"
-        } else {
-            $api = "https://api.github.com/repos/$Repo/releases/latest"
-        }
-        $release = Invoke-RestMethod -Uri $api -Headers $headers -UseBasicParsing
-        $asset = $release.assets | Where-Object { $_.name -like 'hasty-*-windows-x64.zip' } | Select-Object -First 1
-        if (-not $asset) { throw "release $($release.tag_name) has no Windows zip" }
-        $out = Join-Path $Into $asset.name
-        Write-Step "Downloading $($asset.name)"
-        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $out -UseBasicParsing
-        $sum = $release.assets | Where-Object { $_.name -eq "$($asset.name).sha256" } | Select-Object -First 1
-        if ($sum) {
-            Invoke-WebRequest -Uri $sum.browser_download_url -OutFile "$out.sha256" -UseBasicParsing
-        }
-        return $out
-    } catch {
-        $plainError = $_.Exception.Message
+    if ($Tag) {
+        $api = "https://api.github.com/repos/$Repo/releases/tags/$Tag"
+    } else {
+        $api = "https://api.github.com/repos/$Repo/releases/latest"
     }
-
-    $gh = Get-Command gh -ErrorAction SilentlyContinue
-    if (-not $gh) {
-        throw "Could not download hasty from github.com/$Repo ($plainError). If the repository is private, install the GitHub CLI (https://cli.github.com), run 'gh auth login' and try again."
+    $release = Invoke-RestMethod -Uri $api -Headers $headers -UseBasicParsing
+    $asset = $release.assets | Where-Object { $_.name -like 'hasty-*-windows-x64.zip' } | Select-Object -First 1
+    if (-not $asset) { throw "release $($release.tag_name) has no Windows zip" }
+    $out = Join-Path $Into $asset.name
+    Write-Step "Downloading $($asset.name)"
+    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $out -UseBasicParsing
+    $sum = $release.assets | Where-Object { $_.name -eq "$($asset.name).sha256" } | Select-Object -First 1
+    if ($sum) {
+        Invoke-WebRequest -Uri $sum.browser_download_url -OutFile "$out.sha256" -UseBasicParsing
     }
-    Write-Step 'Plain download failed; downloading through the GitHub CLI'
-    $ghArgs = @('release', 'download')
-    if ($Tag) { $ghArgs += $Tag }
-    $ghArgs += @('--repo', $Repo, '--pattern', 'hasty-*-windows-x64.zip*', '--dir', $Into, '--clobber')
-    & $gh.Source @ghArgs
-    if ($LASTEXITCODE -ne 0) {
-        throw "gh release download failed (exit $LASTEXITCODE). Plain download error: $plainError"
-    }
-    $zipFile = Get-ChildItem -Path $Into -Filter 'hasty-*-windows-x64.zip' | Select-Object -First 1
-    if (-not $zipFile) { throw 'gh downloaded no Windows zip' }
-    return $zipFile.FullName
+    return $out
 }
 
 function Test-Checksum([string]$File) {
