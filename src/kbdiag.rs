@@ -5,7 +5,7 @@
 //! seeing input, so hasty's shortcuts cannot work either.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -105,6 +105,7 @@ fn listen(d: Duration) -> Result<(), String> {
     unsafe {
         let k = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb), None, 0).map_err(|e| e.to_string())?;
         let m = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), None, 0).ok();
+        use std::time::Instant;
         let end = Instant::now() + d;
         let mut msg = MSG::default();
         while Instant::now() < end {

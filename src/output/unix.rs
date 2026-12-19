@@ -4,12 +4,10 @@
 //! wtype (not on KDE or GNOME), kwtype (KDE), dotool, ydotool, and xdotool on
 //! X11. A tool that is installed but fails hands over to the next one.
 
-use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 
-use crate::log;
 
 static ENIGO: Mutex<Option<Enigo>> = Mutex::new(None);
 
@@ -98,8 +96,9 @@ pub fn target_is_elevated() -> bool {
 }
 
 /// Runs a tool and turns a failure into its message.
-fn run(mut c: Command, name: &str) -> Result<(), String> {
-    let out = c.stdin(Stdio::null()).output().map_err(|e| format!("{name}: {e}"))?;
+#[cfg(target_os = "linux")]
+fn run(mut c: std::process::Command, name: &str) -> Result<(), String> {
+    let out = c.stdin(std::process::Stdio::null()).output().map_err(|e| format!("{name}: {e}"))?;
     if out.status.success() {
         return Ok(());
     }
@@ -113,14 +112,16 @@ fn run(mut c: Command, name: &str) -> Result<(), String> {
     Err(format!("{name} failed ({}): {msg}", out.status))
 }
 
-#[allow(dead_code)]
+#[cfg(target_os = "linux")]
 fn which(tool: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(tool).is_file()))
 }
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{log, run, which, Command, Stdio};
+    use super::{run, which};
+    use crate::log;
+    use std::process::{Command, Stdio};
     use std::io::Write;
 
     pub fn wayland() -> bool {

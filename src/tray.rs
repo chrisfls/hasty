@@ -187,7 +187,8 @@ pub fn run(cfg: Config, launch: Launch) {
 
     let (tx, rx) = mpsc::channel::<Msg>();
     let wcfg = cfg.clone();
-    std::thread::Builder::new().name("worker".into()).spawn(move || worker::run(wcfg, rx)).unwrap();
+    let worker = std::thread::Builder::new().name("worker".into()).spawn(move || worker::run(wcfg, rx)).unwrap();
+    let stop_tx = tx.clone();
 
     let (ktx, krx) = mpsc::channel();
     let fwd = tx.clone();
@@ -235,6 +236,11 @@ pub fn run(cfg: Config, launch: Launch) {
     }
     platform::run_loop(app, mrx);
     overlay::shutdown();
+    worker::stop(&stop_tx);
+    let t = std::time::Instant::now();
+    while !worker.is_finished() && t.elapsed() < std::time::Duration::from_secs(3) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 /// Drains the pending messages; false to quit.

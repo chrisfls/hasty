@@ -11,6 +11,20 @@ use crate::hotkey::{Action, KeyEvent, RECORDING};
 use crate::overlay::{self, State};
 use crate::{history, log, mute, output, postprocess, sound, text};
 
+/// Set when hasty quits: the worker drops the model and the microphone and
+/// returns. Metal asserts at exit while a model is still loaded.
+static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn stop(tx: &std::sync::mpsc::Sender<Msg>) {
+    STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+    // Wakes the worker up.
+    let _ = tx.send(Msg::UnloadNow);
+}
+
+fn stopping() -> bool {
+    STOP.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 pub enum Msg {
     Key(KeyEvent),
     Reload(Config),
@@ -65,6 +79,10 @@ pub fn run(mut cfg: Config, rx: Receiver<Msg>) {
     sync_mic(&cfg, &mut mic, false);
     let mut last_take = Instant::now();
     loop {
+        if stopping() {
+            engine.unload();
+            return;
+        }
         let msg = match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(m) => m,
             Err(RecvTimeoutError::Timeout) => {
@@ -170,6 +188,9 @@ fn record_live(cfg: &mut Config, engine: &mut Engine, mic: &Option<Mic>, rx: &Re
             }
         };
         let finished = loop {
+            if stopping() {
+                break false;
+            }
             let ev = match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(Msg::Key(ev)) => ev,
                 Ok(Msg::Reload(c)) => {
