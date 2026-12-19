@@ -186,6 +186,45 @@ fn exec(argv: &[String], stdin: &str, transcript: &str, timeout: u64) -> Result<
     Ok(out)
 }
 
+/// Handy's transcription hook: `<data dir>/hooks/transcription` gets the
+/// text about to be pasted on stdin, and what it prints is pasted instead.
+/// History keeps the text as produced. On Windows the hook may also be
+/// transcription.exe, .cmd, .bat or .ps1. A hook that fails or runs past 30
+/// seconds leaves the text as it was.
+pub fn hook(text: &str) -> String {
+    hook_in(&crate::config::Config::dir().join("hooks"), text)
+}
+
+fn hook_in(dir: &std::path::Path, text: &str) -> String {
+    #[cfg(windows)]
+    let names = ["transcription", "transcription.exe", "transcription.cmd", "transcription.bat", "transcription.ps1"];
+    #[cfg(unix)]
+    let names = ["transcription"];
+    let Some(path) = names.iter().map(|n| dir.join(n)).find(|p| is_program(p)) else {
+        return text.to_string();
+    };
+    if text.is_empty() {
+        return String::new();
+    }
+    let path_s = path.to_string_lossy().into_owned();
+    let argv: Vec<String> = if path_s.to_lowercase().ends_with(".ps1") {
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &path_s].map(String::from).to_vec()
+    } else {
+        vec![path_s]
+    };
+    match exec(&argv, text, text, 30) {
+        Ok(out) => {
+            // One trailing newline goes, so `echo` does not submit a line.
+            let out = out.strip_suffix('\n').unwrap_or(&out);
+            out.strip_suffix('\r').unwrap_or(out).to_string()
+        }
+        Err(e) => {
+            crate::log!("transcription hook failed, pasting the original text: {e}");
+            text.to_string()
+        }
+    }
+}
+
 fn is_program(f: &std::path::Path) -> bool {
     #[cfg(unix)]
     {
@@ -219,4 +258,32 @@ pub fn resolve(name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hook_in;
+
+    #[test]
+    fn transcription_hook() {
+        let dir = std::env::temp_dir().join(format!("hasty-hook-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(hook_in(&dir, "hi"), "hi", "no hook");
+        #[cfg(windows)]
+        let (name, ok, bad) = ("transcription.cmd", "@echo off\r\nset /p x=\r\necho [%x%]\r\n", "@exit /b 3\r\n");
+        #[cfg(unix)]
+        let (name, ok, bad) = ("transcription", "#!/bin/sh\nread x\necho \"[$x]\"\n", "#!/bin/sh\nexit 3\n");
+        let f = dir.join(name);
+        std::fs::write(&f, ok).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(hook_in(&dir, "hello"), "[hello]");
+        std::fs::write(&f, bad).unwrap();
+        assert_eq!(hook_in(&dir, "hello"), "hello", "a failing hook keeps the text");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

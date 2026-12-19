@@ -44,6 +44,25 @@ fn converter(cfg: BuiltinConfig) -> Option<&'static OpenCC> {
         .as_ref()
 }
 
+/// The script a locale names, as Handy guesses it for onboarding
+/// ("zh-Hant-US" → traditional_tw), if the locale is Chinese.
+pub fn script_for_locale(locale: &str) -> Option<&'static str> {
+    let l = locale.to_lowercase().replace('_', "-");
+    let tags: Vec<&str> = l.split('-').collect();
+    let has = |t: &str| tags.contains(&t);
+    let hk = has("hk") || has("mo");
+    Some(match tags.first().copied() {
+        Some("zh") if has("hans") => "simplified",
+        Some("zh") if hk => "traditional_hk",
+        Some("zh") if has("hant") || has("tw") => "traditional_tw",
+        Some("zh") => "simplified",
+        Some("yue") if has("hans") => "simplified",
+        Some("yue") if has("tw") => "traditional_tw",
+        Some("yue") => "traditional_hk",
+        _ => return None,
+    })
+}
+
 /// Rewrites `text` in `script` (simplified | traditional_tw |
 /// traditional_hk); `language` is the run's language, when known.
 pub fn convert(text: &str, script: &str, language: Option<&str>) -> String {
@@ -63,7 +82,16 @@ pub fn convert(text: &str, script: &str, language: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::convert;
+    use super::{convert, script_for_locale};
+
+    #[test]
+    fn script_from_locale() {
+        assert_eq!(script_for_locale("zh-Hant-US"), Some("traditional_tw"));
+        assert_eq!(script_for_locale("zh_HK"), Some("traditional_hk"));
+        assert_eq!(script_for_locale("zh-CN"), Some("simplified"));
+        assert_eq!(script_for_locale("yue"), Some("traditional_hk"));
+        assert_eq!(script_for_locale("pt-BR"), None);
+    }
 
     #[test]
     fn converts_han_only() {

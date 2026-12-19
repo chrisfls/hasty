@@ -64,6 +64,24 @@ pub fn log_line(msg: &str) {
     }
 }
 
+/// Linux with glibc, as in Handy: big transient buffers (the recording, the
+/// model's scratch) stay on the mmap path, so freeing them gives the memory
+/// back instead of leaving it cached in malloc's arenas after each take.
+pub fn init_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+    }
+}
+
+/// Returns freed but cached malloc memory to the system (glibc only).
+pub fn trim_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 /// False when another hasty already runs.
 pub fn single_instance() -> bool {
     single_instance_named("hasty-single-instance")

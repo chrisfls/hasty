@@ -243,7 +243,8 @@ pub fn run(cfg: Config, launch: Launch) {
     }
 }
 
-/// Drains the pending messages; false to quit.
+/// Drains the pending messages; false to quit. Linux handles them one by one.
+#[cfg(not(target_os = "linux"))]
 pub fn drain(app: &mut App, rx: &Receiver<Main>) -> bool {
     while let Ok(m) = rx.try_recv() {
         if !app.handle(m) {

@@ -121,6 +121,7 @@ pub fn run(mut cfg: Config, rx: Receiver<Msg>) {
             Step::Finish => {
                 let a = active.take().unwrap();
                 finish(&cfg, &mut engine, &mut mic, a, None);
+                crate::util::trim_freed_memory();
                 last_take = Instant::now();
                 drain_keys(&rx, &mut cfg, &mut engine);
             }
@@ -133,6 +134,7 @@ pub fn run(mut cfg: Config, rx: Receiver<Msg>) {
                         Live::Cancelled => cancel(&cfg, &mut mic),
                         Live::Finished(a, streamed) => {
                             finish(&cfg, &mut engine, &mut mic, a, streamed);
+                            crate::util::trim_freed_memory();
                             drain_keys(&rx, &mut cfg, &mut engine);
                         }
                     }
@@ -394,6 +396,7 @@ fn finish(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>, a: Active, s
     }
     overlay::set(State::Hidden);
     history::push(&cfg.history, &out, &pcm);
+    let out = postprocess::hook(&out);
     match output::deliver(cfg, &out) {
         Err(e) if e == output::ELEVATED => notice(cfg, "Can't Paste into Admin Apps"),
         Err(e) => {

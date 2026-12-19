@@ -203,7 +203,18 @@ impl Config {
         toml::Value::Table(base).try_into().map_err(|e: toml::de::Error| e.to_string())
     }
 
+    /// Where hasty keeps everything. Portable mode, as in Handy: with a file
+    /// named `portable` next to the executable, a `Data` folder beside it.
     pub fn dir() -> PathBuf {
+        static PORTABLE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+        let portable = PORTABLE.get_or_init(|| {
+            let exe = std::env::current_exe().ok()?;
+            let dir = exe.parent()?;
+            dir.join("portable").is_file().then(|| dir.join("Data"))
+        });
+        if let Some(d) = portable {
+            return d.clone();
+        }
         #[cfg(windows)]
         let base = std::env::var_os("APPDATA").map(PathBuf::from);
         #[cfg(target_os = "macos")]

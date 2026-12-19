@@ -137,6 +137,67 @@ fn system_locale() -> String {
         .unwrap_or_else(|_| "en".into())
 }
 
+/// The system's languages, most preferred first, as BCP 47 tags ("pt-BR").
+/// Windows: the display languages, the regional format and the keyboard
+/// layouts, close to the Time & Language list Handy reads. macOS: the
+/// Preferred Languages. Linux: LANGUAGE, then the locale.
+#[cfg(windows)]
+pub fn system_languages() -> Vec<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Globalization::{GetUserPreferredUILanguages, LCIDToLocaleName, MUI_LANGUAGE_NAME};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayoutList, HKL};
+    let mut out = Vec::new();
+    let (mut n, mut len) = (0u32, 0u32);
+    unsafe {
+        if GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut n, None, &mut len).is_ok() && len > 0 {
+            let mut buf = vec![0u16; len as usize];
+            if GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut n, Some(PWSTR(buf.as_mut_ptr())), &mut len).is_ok() {
+                out.extend(buf.split(|&c| c == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy));
+            }
+        }
+    }
+    out.push(system_locale());
+    let count = unsafe { GetKeyboardLayoutList(None) }.max(0) as usize;
+    let mut hkls = vec![HKL::default(); count];
+    let got = unsafe { GetKeyboardLayoutList(Some(&mut hkls)) }.max(0) as usize;
+    for h in &hkls[..got.min(count)] {
+        // The low word is the language.
+        let lcid = (h.0 as usize & 0xffff) as u32;
+        let mut buf = [0u16; 85];
+        let n = unsafe { LCIDToLocaleName(lcid, Some(&mut buf), 0) } as usize;
+        if n > 1 {
+            out.push(String::from_utf16_lossy(&buf[..n - 1]));
+        }
+    }
+    out.dedup();
+    out
+}
+
+#[cfg(target_os = "macos")]
+pub fn system_languages() -> Vec<String> {
+    // A plist array: ( "en-US", "pt-BR" ).
+    let out = std::process::Command::new("defaults").args(["read", "-g", "AppleLanguages"]).output();
+    let mut v: Vec<String> = out
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+        .split([',', '(', ')', '\n'])
+        .map(|s| s.trim().trim_matches('"').to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if v.is_empty() {
+        v.push(system_locale());
+    }
+    v
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn system_languages() -> Vec<String> {
+    let mut v: Vec<String> = std::env::var("LANGUAGE").unwrap_or_default().split(':').filter(|s| !s.is_empty()).map(String::from).collect();
+    v.push(system_locale());
+    v.retain(|l| l != "C" && l != "POSIX");
+    v
+}
+
 /// Switches the UI language. `setting` is app.language.
 pub fn init(setting: &str) {
     let code = resolve(setting);

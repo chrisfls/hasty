@@ -85,6 +85,18 @@ impl App {
     pub(super) fn open_welcome(&mut self, preview: bool) {
         let from = if self.page == Page::Welcome { Page::General } else { self.page };
         self.welcome = Some(Welcome::new(preview, from, &self.cfg));
+        // Start from the system's languages, as Handy does.
+        let t = &mut self.cfg.transcription;
+        if t.spoken_languages.is_empty() {
+            let tags = i18n::system_languages();
+            crate::log!("system languages: {}", tags.join(" "));
+            t.spoken_languages = catalog::suggested_languages(&tags);
+            if t.chinese_script == "as_transcribed" {
+                if let Some(s) = tags.iter().find_map(|l| crate::chinese::script_for_locale(l)) {
+                    t.chinese_script = s.into();
+                }
+            }
+        }
         self.page = Page::Welcome;
         self.capturing = None;
     }

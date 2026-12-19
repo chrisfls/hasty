@@ -574,6 +574,26 @@ pub fn recommendable_languages() -> Vec<String> {
     v
 }
 
+/// Handy's onboarding guess from the system's languages: up to three that a
+/// recommended model handles, plus English.
+pub fn suggested_languages(tags: &[String]) -> Vec<String> {
+    let offered = recommendable_languages();
+    let mut v: Vec<String> = Vec::new();
+    for t in tags {
+        if v.len() == 3 {
+            break;
+        }
+        let c = crate::langdetect::canonical(&t.to_lowercase()).to_string();
+        if offered.contains(&c) && !v.contains(&c) {
+            v.push(c);
+        }
+    }
+    if !v.iter().any(|l| l == "en") {
+        v.push("en".into());
+    }
+    v
+}
+
 /// The language choices for a model, as Handy's tray and panel show them.
 pub struct LanguageMenu {
     /// "auto" or the canonical code in use.
@@ -815,6 +835,14 @@ pub fn delete(e: &Entry) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggests_system_languages() {
+        let tags = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(suggested_languages(&tags(&["pt-BR", "en-US", "pt-PT"])), ["pt", "en"]);
+        assert_eq!(suggested_languages(&tags(&["de-DE", "fr-FR", "es-ES", "it-IT"])), ["de", "fr", "es", "en"]);
+        assert_eq!(suggested_languages(&tags(&["C"])), ["en"]);
+    }
 
     #[test]
     fn catalog_parses_and_ranks() {
