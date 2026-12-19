@@ -1,0 +1,71 @@
+//! Windows: the tray owns a hidden message-only window; other processes
+//! find it by class and post a command to it.
+
+use std::sync::mpsc::Sender;
+use std::sync::Mutex;
+
+use windows::core::w;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use super::{dispatch, Command, TX};
+use crate::worker::Msg;
+
+const WM_HASTY: u32 = WM_APP + 20;
+
+/// Creates the command window on the calling, message-pumping thread.
+pub fn listen(tx: Sender<Msg>) {
+    let _ = TX.set(Mutex::new(tx));
+    unsafe {
+        let Ok(hinst) = GetModuleHandleW(None) else { return };
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinst.into(),
+            lpszClassName: w!("hasty-ipc"),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        if let Err(e) = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("hasty-ipc"),
+            w!("hasty"),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(hinst.into()),
+            None,
+        ) {
+            crate::log!("cannot create the command window: {e}");
+        }
+    }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_HASTY {
+        if let Some(c) = Command::from(wp.0) {
+            crate::log!("remote command {c:?}");
+            dispatch(c);
+        }
+        return LRESULT(1);
+    }
+    DefWindowProcW(hwnd, msg, wp, lp)
+}
+
+/// Sends a command to the running instance. False when none runs.
+pub fn send(c: Command) -> bool {
+    unsafe {
+        match FindWindowExW(Some(HWND_MESSAGE), None, w!("hasty-ipc"), None) {
+            Ok(h) if !h.is_invalid() => PostMessageW(Some(h), WM_HASTY, WPARAM(c as usize), LPARAM(0)).is_ok(),
+            _ => false,
+        }
+    }
+}
+
+pub fn running() -> bool {
+    unsafe { FindWindowExW(Some(HWND_MESSAGE), None, w!("hasty-ipc"), None).is_ok_and(|h| !h.is_invalid()) }
+}

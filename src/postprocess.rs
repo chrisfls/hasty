@@ -1,18 +1,16 @@
 //! Post-processing through any CLI or script: prompt on stdin, result on
-//! stdout. Runs with CREATE_NO_WINDOW so no console window flashes, also for
-//! .cmd shims (npm's claude.cmd) and PowerShell scripts.
+//! stdout. On Windows it runs with CREATE_NO_WINDOW so no console window
+//! flashes, also for .cmd shims (npm's claude.cmd) and PowerShell scripts.
 
 use std::io::{Read, Write};
-use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use crate::config::{Config, Provider};
 use crate::log;
 use crate::util::expand_env;
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// The processed text. Err (with the reason) when the provider failed;
 /// the caller then keeps the transcript, as Handy does.
@@ -142,13 +140,12 @@ pub fn list_models(p: &Provider) -> Result<Vec<String>, String> {
 fn exec(argv: &[String], stdin: &str, transcript: &str, timeout: u64) -> Result<String, String> {
     let argv: Vec<String> = argv.iter().map(|a| expand_env(a)).collect();
     let program = resolve(&argv[0]).ok_or_else(|| format!("'{}' not found in PATH", argv[0]))?;
-    let mut child = Command::new(&program)
+    let mut child = crate::util::quiet_command(&program)
         .args(&argv[1..])
         .env("HASTY_TRANSCRIPT", transcript)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| format!("{}: {e}", program.display()))?;
 
@@ -189,6 +186,16 @@ fn exec(argv: &[String], stdin: &str, transcript: &str, timeout: u64) -> Result<
     Ok(out)
 }
 
+fn is_program(f: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.metadata().map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    f.is_file()
+}
+
 /// Finds a program like cmd.exe does, so "claude" finds claude.exe or the
 /// claude.cmd shim npm installs.
 /// Where `name` is: a path that exists, or a program on PATH.
@@ -197,12 +204,16 @@ pub fn resolve(name: &str) -> Option<PathBuf> {
     if p.is_absolute() || name.contains(['\\', '/']) {
         return p.exists().then_some(p);
     }
+    #[cfg(windows)]
     let exts = ["exe", "cmd", "bat", "com"];
+    // Unix programs have no extension; a file that is executable will do.
+    #[cfg(unix)]
+    let exts = [""];
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
         for ext in exts {
-            let f = dir.join(format!("{name}.{ext}"));
-            if f.is_file() {
+            let f = if ext.is_empty() { dir.join(name) } else { dir.join(format!("{name}.{ext}")) };
+            if is_program(&f) {
                 return Some(f);
             }
         }

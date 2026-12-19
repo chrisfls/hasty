@@ -173,11 +173,11 @@ pub fn tf(en: &str, args: &[(&str, &str)]) -> String {
     s
 }
 
-/// The system font that covers the script of `code`, for the panel. egui's
-/// built-in font covers Latin, Greek and Cyrillic only.
+/// System fonts that cover the script of `code`, best first, for the panel
+/// and the overlay. egui's built-in font covers Latin, Greek and Cyrillic only.
 #[cfg(windows)]
-pub fn font_files(code: &str) -> &'static [&'static str] {
-    match code {
+pub fn font_files(code: &str) -> Vec<std::path::PathBuf> {
+    let names: &[&str] = match code {
         "zh" => &["msyh.ttc", "simsun.ttc"],
         "zh-TW" => &["msjh.ttc", "mingliub.ttc", "msyh.ttc"],
         "ja" => &["YuGothM.ttc", "meiryo.ttc", "msgothic.ttc"],
@@ -186,12 +186,58 @@ pub fn font_files(code: &str) -> &'static [&'static str] {
         "th" => &["leelawui.ttf", "tahoma.ttf"],
         "ar" | "he" | "hy" => &["segoeui.ttf", "tahoma.ttf", "arial.ttf"],
         _ => &[],
-    }
+    };
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()); // no-tr
+    names.iter().map(|n| std::path::Path::new(&windir).join("Fonts").join(n)).collect() // no-tr
 }
 
-#[cfg(not(windows))]
-pub fn font_files(_code: &str) -> &'static [&'static str] {
-    &[]
+#[cfg(target_os = "macos")]
+pub fn font_files(code: &str) -> Vec<std::path::PathBuf> {
+    let names: &[&str] = match code {
+        "zh" => &["STHeiti Medium.ttc", "Hiragino Sans GB.ttc"],
+        "zh-TW" => &["STHeiti Medium.ttc", "Hiragino Sans GB.ttc"],
+        "ja" => &["ヒラギノ角ゴシック W3.ttc", "Hiragino Sans GB.ttc"],
+        "ko" => &["AppleSDGothicNeo.ttc"],
+        "hi" | "ne" => &["Kohinoor.ttc"],
+        "th" => &["Thonburi.ttc"],
+        "ar" => &["GeezaPro.ttc"],
+        "he" => &["SFHebrew.ttf", "ArialHB.ttc"],
+        "hy" => &["SFArmenian.ttf"],
+        _ => &[],
+    };
+    names.iter().map(|n| std::path::Path::new("/System/Library/Fonts").join(n)).collect() // no-tr
+}
+
+/// Asks fontconfig for a font with the language's script.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn font_files(code: &str) -> Vec<std::path::PathBuf> {
+    let lang = match code {
+        "zh" => "zh-cn",
+        "zh-TW" => "zh-tw",
+        "ja" | "ko" | "hi" | "ne" | "th" | "ar" | "he" | "hy" => code,
+        _ => return Vec::new(),
+    };
+    let pattern = format!(":lang={lang}");
+    let out = |args: &[&str]| {
+        std::process::Command::new("fc-list") // no-tr
+            .args(args)
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    };
+    let mut files: Vec<std::path::PathBuf> = out(&[&pattern, "file"]) // no-tr
+        .lines()
+        .map(|l| l.trim().trim_end_matches(':').into())
+        .filter(|p: &std::path::PathBuf| p.extension().is_some_and(|e| e == "ttf" || e == "otf" || e == "ttc"))
+        .collect();
+    // Noto and regular weights first.
+    files.sort_by_key(|p| {
+        let n = p.to_string_lossy().to_lowercase();
+        (!n.contains("noto"), !(n.contains("regular") || !n.contains('-')), n.len())
+    });
+    files.truncate(3);
+    files
 }
 
 /// Shapes Arabic letters into their joined forms and puts right-to-left text

@@ -66,6 +66,8 @@ paste_delay_after_ms = 150
 auto_submit = false
 auto_submit_key = "enter"  # enter | ctrl_enter | super_enter | shift_enter
 reliable_paste = false     # restore the clipboard once the app has read it
+# Linux, paste_method = "direct": auto | wtype | kwtype | dotool | ydotool | xdotool
+typing_tool = "auto"
 
 [feedback]
 sounds = true

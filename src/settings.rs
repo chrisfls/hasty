@@ -105,6 +105,14 @@ struct App {
     all_fonts: bool,
     /// Which hotkey field waits for a key press.
     capturing: Option<&'static str>,
+    /// Linux and macOS: the global shortcuts are off while a field captures,
+    /// or the system would take the keys before this window sees them.
+    #[cfg(unix)]
+    hotkeys_off: bool,
+    /// The main hasty ran when the panel opened: quitting it closes the
+    /// panel too, as quitting Handy closes its window.
+    follow_main: bool,
+    main_checked: Instant,
 
     // General
     mics: Vec<String>,
@@ -192,6 +200,10 @@ impl App {
             fonts: HashSet::new(),
             all_fonts: false,
             capturing: None,
+            #[cfg(unix)]
+            hotkeys_off: false,
+            follow_main: crate::ipc::running(),
+            main_checked: Instant::now(),
             mics: crate::audio::input_devices(),
             outputs: crate::audio::output_devices(),
             channels: HashMap::new(),
@@ -307,17 +319,16 @@ impl App {
         } else {
             vec![code]
         };
-        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()); // no-tr
         for c in codes {
-            for f in i18n::font_files(&c) {
-                let path = Path::new(&windir).join("Fonts").join(f); // no-tr
+            for path in i18n::font_files(&c) {
                 if !path.exists() {
                     continue;
                 }
-                if self.fonts.insert(f.to_string()) {
+                let key = path.to_string_lossy().into_owned();
+                if self.fonts.insert(key.clone()) {
                     if let Ok(bytes) = std::fs::read(&path) {
                         ctx.add_font(egui::FontInsert::new(
-                            f,
+                            &key,
                             egui::FontData::from_owned(bytes),
                             vec![egui::InsertFontFamily { family: egui::FontFamily::Proportional, priority: egui::FontPriority::Lowest }],
                         ));
@@ -489,6 +500,17 @@ impl eframe::App for App {
             });
         }
         self.load_fonts(&ctx, false);
+        if self.follow_main && self.main_checked.elapsed() >= Duration::from_secs(1) {
+            self.main_checked = Instant::now();
+            if !crate::ipc::running() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+        #[cfg(unix)]
+        if self.capturing.is_some() != self.hotkeys_off {
+            self.hotkeys_off = self.capturing.is_some();
+            crate::ipc::send(if self.hotkeys_off { crate::ipc::Command::Suspend } else { crate::ipc::Command::Resume });
+        }
         self.pump_downloads(&ctx);
         self.pump_history(&ctx);
         let pl = p(ui);
@@ -615,6 +637,9 @@ pub fn run(page: Option<&str>) {
     if let Err(e) = eframe::run_native(TITLE, options, creator) {
         crate::log!("settings panel failed: {e}");
     }
+    // A capture left open must not keep the shortcuts off.
+    #[cfg(unix)]
+    crate::ipc::send(crate::ipc::Command::Resume);
     // Without a tray icon, closing the panel quits hasty, as in Handy.
     crate::ipc::send(crate::ipc::Command::PanelClosed);
 }

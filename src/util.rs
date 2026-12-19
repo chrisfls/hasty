@@ -1,16 +1,17 @@
-//! Logging, single instance, console attach, autostart.
+//! Logging, single instance, console attach, autostart. The system parts
+//! live in util/win.rs and util/unix.rs.
 
 use std::io::Write;
 use std::path::PathBuf;
 
-use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
-use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
-use windows::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ,
-};
-use windows::Win32::System::Threading::CreateMutexW;
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+pub use win::*;
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+pub use unix::*;
 
 #[macro_export]
 macro_rules! log {
@@ -63,68 +64,13 @@ pub fn log_line(msg: &str) {
     }
 }
 
-/// Local time as "YYYY-MM-DD HH:MM:SS".
-pub fn now_string() -> String {
-    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
-    )
-}
-
-pub fn attach_console() {
-    unsafe {
-        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
-    }
-}
-
 /// False when another hasty already runs.
 pub fn single_instance() -> bool {
     single_instance_named("hasty-single-instance")
 }
 
-pub fn single_instance_named(name: &str) -> bool {
-    let wide: Vec<u16> = format!("Local\\{name}").encode_utf16().chain([0]).collect();
-    unsafe {
-        let h = CreateMutexW(None, true, PCWSTR(wide.as_ptr()));
-        // The handle stays open for the process lifetime on purpose.
-        h.is_ok() && GetLastError() != ERROR_ALREADY_EXISTS
-    }
-}
-
-const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const RUN_VALUE: PCWSTR = w!("hasty");
-
-fn run_key(access: windows::Win32::System::Registry::REG_SAM_FLAGS) -> Option<HKEY> {
-    let mut key = HKEY::default();
-    unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, access, &mut key).ok().ok()? };
-    Some(key)
-}
-
-pub fn autostart_enabled() -> bool {
-    let Some(key) = run_key(KEY_READ) else { return false };
-    let ok = unsafe { RegQueryValueExW(key, RUN_VALUE, None, None, None, None).is_ok() };
-    unsafe { let _ = RegCloseKey(key); }
-    ok
-}
-
-pub fn set_autostart(on: bool) {
-    let Some(key) = run_key(KEY_WRITE) else { return };
-    unsafe {
-        if on {
-            let exe = std::env::current_exe().unwrap_or_default();
-            let v = HSTRING::from(format!("\"{}\"", exe.display()));
-            let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, (v.len() + 1) * 2);
-            let _ = RegSetValueExW(key, RUN_VALUE, None, REG_SZ, Some(bytes));
-        } else {
-            let _ = RegDeleteValueW(key, RUN_VALUE);
-        }
-        let _ = RegCloseKey(key);
-    }
-}
-
 /// A command that never flashes a console window (hasty is a GUI app).
-pub fn quiet_command(program: &str) -> std::process::Command {
+pub fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     #[allow(unused_mut)]
     let mut c = std::process::Command::new(program);
     #[cfg(windows)]
@@ -135,38 +81,57 @@ pub fn quiet_command(program: &str) -> std::process::Command {
     c
 }
 
-/// Reads a REG_SZ value under HKCU.
-fn read_hkcu(path: &str, value: &str) -> Option<String> {
-    let mut key = HKEY::default();
-    let p = HSTRING::from(path);
-    let v = HSTRING::from(value);
-    unsafe {
-        RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(p.as_ptr()), None, KEY_READ, &mut key).ok().ok()?;
-        let mut buf = [0u16; 64];
-        let mut len = (buf.len() * 2) as u32;
-        let r = RegQueryValueExW(key, PCWSTR(v.as_ptr()), None, None, Some(buf.as_mut_ptr() as *mut u8), Some(&mut len));
-        let _ = RegCloseKey(key);
-        r.ok().ok()?;
-        let n = (len as usize / 2).min(buf.len());
-        Some(String::from_utf16_lossy(&buf[..n]).trim_end_matches('\0').to_string())
-    }
-}
-
-/// Whether Windows lets desktop apps use the microphone: both the global
-/// switch and the "let desktop apps access" one. True when unknown.
-pub fn microphone_allowed() -> bool {
-    const BASE: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone";
-    let denied = |p: &str| read_hkcu(p, "Value").is_some_and(|v| v.eq_ignore_ascii_case("Deny"));
-    !(denied(BASE) || denied(&format!("{BASE}\\NonPackaged")))
-}
-
-/// Opens Windows' microphone privacy page.
-pub fn open_microphone_settings() {
-    crate::update::open_url("ms-settings:privacy-microphone");
-}
-
-/// Expands %VAR% references, as cmd.exe does.
+/// Expands %VAR% references, as cmd.exe does, and on Linux and macOS also
+/// $VAR, ${VAR} and a leading ~.
 pub fn expand_env(s: &str) -> String {
+    let s = &expand_percent(s);
+    #[cfg(unix)]
+    return expand_dollar(s);
+    #[cfg(not(unix))]
+    s.to_string()
+}
+
+#[cfg(unix)]
+fn expand_dollar(s: &str) -> String {
+    let mut s = s.to_string();
+    if s == "~" || s.starts_with("~/") {
+        if let Some(h) = std::env::var_os("HOME") {
+            s = format!("{}{}", h.to_string_lossy(), &s[1..]);
+        }
+    }
+    let mut out = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '$' {
+            out.push(c);
+            continue;
+        }
+        let braced = chars.peek() == Some(&'{');
+        if braced {
+            chars.next();
+        }
+        let mut name = String::new();
+        while let Some(&n) = chars.peek() {
+            if n.is_ascii_alphanumeric() || n == '_' {
+                name.push(n);
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        if braced && chars.peek() == Some(&'}') {
+            chars.next();
+        }
+        match std::env::var(&name) {
+            Ok(v) if !name.is_empty() => out.push_str(&v),
+            _ if name.is_empty() => out.push('$'),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn expand_percent(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
     while let Some(i) = rest.find('%') {

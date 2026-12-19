@@ -98,6 +98,8 @@ pub struct Output {
     pub auto_submit_key: String,
     /// Restore the clipboard once the target app has read it.
     pub reliable_paste: bool,
+    /// Linux, direct paste: auto | wtype | kwtype | dotool | ydotool | xdotool
+    pub typing_tool: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -402,6 +404,7 @@ pub const CHOICES: &[(&str, &[&str])] = &[
     ("output.paste_method", &["ctrl_v", "ctrl_shift_v", "shift_insert", "direct", "none", "external_script"]),
     ("output.clipboard", &["dont_modify", "copy"]),
     ("output.auto_submit_key", &["enter", "ctrl_enter", "super_enter", "shift_enter"]),
+    ("output.typing_tool", &["auto", "wtype", "kwtype", "dotool", "ydotool", "xdotool"]),
     ("feedback.sound_theme", &["marimba", "pop", "custom"]),
     ("feedback.overlay_position", &["top", "bottom", "none"]),
     ("feedback.overlay_style", &["live", "minimal", "none"]),

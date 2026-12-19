@@ -310,7 +310,47 @@ fn pick_files() -> Vec<PathBuf> {
     }
 }
 
-#[cfg(not(windows))]
+/// macOS: AppleScript's chooser. Linux: zenity (GTK) or kdialog (KDE),
+/// whichever is installed; hasty links neither toolkit.
+#[cfg(unix)]
 fn pick_files() -> Vec<PathBuf> {
-    Vec::new()
+    use std::process::Command;
+    const NL: char = '\n';
+    let title = tr("Audio and video");
+    let lines = |c: &mut Command, sep: char| -> Option<Vec<PathBuf>> {
+        let o = c.output().ok()?;
+        o.status.success().then(|| {
+            String::from_utf8_lossy(&o.stdout).trim_end().split(sep).filter(|s| !s.is_empty()).map(PathBuf::from).collect()
+        })
+    };
+    #[cfg(target_os = "macos")]
+    {
+        let types = decode::EXTENSIONS.iter().map(|e| format!("\"{e}\"")).collect::<Vec<_>>().join(", ");
+        let script = format!(
+            "set fs to choose file of type {{{types}}} with multiple selections allowed
+set out to \"\"
+repeat with f in fs
+set out to out & POSIX path of f & linefeed
+end repeat
+return out"
+        );
+        let _ = &title;
+        return lines(Command::new("osascript").args(["-e", &script]), NL).unwrap_or_default();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let pattern = decode::EXTENSIONS.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(" ");
+        if let Some(v) = lines(
+            Command::new("zenity").args(["--file-selection", "--multiple", "--separator=\n", "--title", &title]).arg(format!("--file-filter={title} | {pattern}")),
+            NL,
+        ) {
+            return v;
+        }
+        let home = std::env::var("HOME").unwrap_or_default();
+        lines(
+            Command::new("kdialog").args(["--getopenfilename", &home, &format!("{pattern}|{title}"), "--multiple", "--separate-output"]),
+            NL,
+        )
+        .unwrap_or_default()
+    }
 }

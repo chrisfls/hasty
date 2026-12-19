@@ -1,0 +1,97 @@
+//! Windows: local time, the single-instance mutex, the Run key, the
+//! microphone privacy switch.
+
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ,
+};
+use windows::Win32::System::Threading::CreateMutexW;
+
+/// Local time as "YYYY-MM-DD HH:MM:SS".
+pub fn now_string() -> String {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+    )
+}
+
+pub fn attach_console() {
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+pub fn single_instance_named(name: &str) -> bool {
+    let wide: Vec<u16> = format!("Local\\{name}").encode_utf16().chain([0]).collect();
+    unsafe {
+        let h = CreateMutexW(None, true, PCWSTR(wide.as_ptr()));
+        // The handle stays open for the process lifetime on purpose.
+        h.is_ok() && GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
+
+const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_VALUE: PCWSTR = w!("hasty");
+
+fn run_key(access: windows::Win32::System::Registry::REG_SAM_FLAGS) -> Option<HKEY> {
+    let mut key = HKEY::default();
+    unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, access, &mut key).ok().ok()? };
+    Some(key)
+}
+
+pub fn autostart_enabled() -> bool {
+    let Some(key) = run_key(KEY_READ) else { return false };
+    let ok = unsafe { RegQueryValueExW(key, RUN_VALUE, None, None, None, None).is_ok() };
+    unsafe { let _ = RegCloseKey(key); }
+    ok
+}
+
+pub fn set_autostart(on: bool) {
+    let Some(key) = run_key(KEY_WRITE) else { return };
+    unsafe {
+        if on {
+            let exe = std::env::current_exe().unwrap_or_default();
+            let v = HSTRING::from(format!("\"{}\"", exe.display()));
+            let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, (v.len() + 1) * 2);
+            let _ = RegSetValueExW(key, RUN_VALUE, None, REG_SZ, Some(bytes));
+        } else {
+            let _ = RegDeleteValueW(key, RUN_VALUE);
+        }
+        let _ = RegCloseKey(key);
+    }
+}
+
+/// Reads a REG_SZ value under HKCU.
+fn read_hkcu(path: &str, value: &str) -> Option<String> {
+    let mut key = HKEY::default();
+    let p = HSTRING::from(path);
+    let v = HSTRING::from(value);
+    unsafe {
+        RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(p.as_ptr()), None, KEY_READ, &mut key).ok().ok()?;
+        let mut buf = [0u16; 64];
+        let mut len = (buf.len() * 2) as u32;
+        let r = RegQueryValueExW(key, PCWSTR(v.as_ptr()), None, None, Some(buf.as_mut_ptr() as *mut u8), Some(&mut len));
+        let _ = RegCloseKey(key);
+        r.ok().ok()?;
+        let n = (len as usize / 2).min(buf.len());
+        Some(String::from_utf16_lossy(&buf[..n]).trim_end_matches('\0').to_string())
+    }
+}
+
+/// Whether Windows lets desktop apps use the microphone: both the global
+/// switch and the "let desktop apps access" one. True when unknown.
+pub fn microphone_allowed() -> bool {
+    const BASE: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone";
+    let denied = |p: &str| read_hkcu(p, "Value").is_some_and(|v| v.eq_ignore_ascii_case("Deny"));
+    !(denied(BASE) || denied(&format!("{BASE}\\NonPackaged")))
+}
+
+/// Opens Windows' microphone privacy page.
+pub fn open_microphone_settings() {
+    crate::update::open_url("ms-settings:privacy-microphone");
+}
+

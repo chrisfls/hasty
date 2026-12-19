@@ -17,6 +17,7 @@ mod langdetect;
 mod mute;
 mod output;
 mod overlay;
+#[cfg(windows)]
 mod paste_tx;
 mod postprocess;
 mod settings;
@@ -40,6 +41,10 @@ fn main() {
         }
         settings::run(page);
         return;
+    }
+    #[cfg(unix)]
+    if args.first().map(String::as_str) == Some("overlay") {
+        std::process::exit(overlay::child_main());
     }
     let Some(launch) = cli::Launch::parse(&args) else {
         util::attach_console();

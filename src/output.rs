@@ -1,142 +1,104 @@
 //! Puts text into the focused app: clipboard + synthetic paste, typing, or
-//! an external script.
+//! an external script. The keystrokes are per system: SendInput on Windows
+//! (output/win.rs), enigo and Handy's command-line tools on Linux and macOS
+//! (output/unix.rs).
 
-use std::time::{Duration, Instant};
-
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_CONTROL, VK_INSERT, VK_LWIN, VK_MENU,
-    VK_RETURN, VK_RWIN, VK_SHIFT, VK_V,
-};
+use std::sync::Mutex;
+use std::time::Duration;
 
 use crate::config::Config;
+#[cfg(windows)]
 use crate::log;
 
-fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
-    INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: vk,
-                dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
-                ..Default::default()
-            },
-        },
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+use win as platform;
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix as platform;
+
+pub use platform::target_is_elevated;
+use platform::{paste_chord, submit_key, type_text, wait_for_modifiers};
+
+/// Why a paste failed, for the overlay notice.
+pub const ELEVATED: &str = "elevated";
+
+/// One clipboard for the life of the process: on X11 the clipboard's
+/// contents live only as long as the app that set them keeps serving them.
+static CLIPBOARD: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
+
+fn with_clipboard<T>(f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>) -> Result<T, String> {
+    let mut g = CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
+    if g.is_none() {
+        *g = Some(arboard::Clipboard::new().map_err(|e| format!("clipboard: {e}"))?);
     }
+    f(g.as_mut().unwrap()).map_err(|e| format!("clipboard: {e}"))
 }
 
-fn chord(mods: &[VIRTUAL_KEY], k: VIRTUAL_KEY) {
-    let mut v: Vec<INPUT> = mods.iter().map(|&m| key(m, false)).collect();
-    v.push(key(k, false));
-    v.push(key(k, true));
-    v.extend(mods.iter().rev().map(|&m| key(m, true)));
-    unsafe { SendInput(&v, std::mem::size_of::<INPUT>() as i32) };
+fn get_clipboard() -> Option<String> {
+    with_clipboard(|c| c.get_text()).ok().filter(|t| !t.is_empty())
 }
 
-fn type_text(text: &str) {
-    let mut v = Vec::new();
-    for u in text.encode_utf16() {
-        for up in [false, true] {
-            v.push(INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wScan: u,
-                        dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
-                        ..Default::default()
-                    },
-                },
-            });
+fn put_clipboard(text: &str) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if unix::wayland() && wl_copy(text, false) {
+        return Ok(());
+    }
+    with_clipboard(|c| c.set_text(text))
+}
+
+fn set_clipboard(text: &str) {
+    let _ = put_clipboard(text);
+}
+
+/// wl-copy reaches compositors without the data-control protocol (GNOME),
+/// which arboard needs. Its daemon inherits our stdio, so give it none.
+#[cfg(target_os = "linux")]
+fn wl_copy(text: &str, primary: bool) -> bool {
+    let mut c = std::process::Command::new("wl-copy");
+    if primary {
+        c.arg("--primary");
+    }
+    c.arg("--").arg(text);
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    c.status().is_ok_and(|s| s.success())
+}
+
+/// The PRIMARY selection (middle click). Shift+Insert reads it in many
+/// terminals, the clipboard in GUI apps, so that paste sets both (Handy does
+/// the same). Returns what to put back.
+#[cfg(target_os = "linux")]
+mod primary {
+    use arboard::{GetExtLinux, LinuxClipboardKind, SetExtLinux};
+
+    pub fn get() -> Option<String> {
+        super::with_clipboard(|c| c.get().clipboard(LinuxClipboardKind::Primary).text()).ok().filter(|t| !t.is_empty())
+    }
+
+    pub fn set(text: &str) -> Result<(), String> {
+        if super::unix::wayland() && super::wl_copy(text, true) {
+            return Ok(());
         }
-    }
-    unsafe { SendInput(&v, std::mem::size_of::<INPUT>() as i32) };
-}
-
-/// Waits (up to 1.5 s) until the user lets go of shift/alt/win, so the
-/// synthetic Ctrl+V is not read as Ctrl+Shift+V or Alt+V.
-fn wait_for_modifiers() {
-    let t = Instant::now();
-    let held = || unsafe {
-        [VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|&k| GetAsyncKeyState(k.0 as i32) as u16 & 0x8000 != 0)
-    };
-    while held() && t.elapsed() < Duration::from_millis(1500) {
-        std::thread::sleep(Duration::from_millis(15));
+        super::with_clipboard(|c| c.set().clipboard(LinuxClipboardKind::Primary).text(text.to_string()))
     }
 }
 
 fn run_script(script: &str, text: &str) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
     let path = crate::util::expand_env(script);
-    let r = std::process::Command::new(&path)
+    // No captured output: a clipboard helper the script starts (wl-copy)
+    // may outlive it while holding the pipe.
+    let r = crate::util::quiet_command(&path)
         .arg(text)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .creation_flags(0x0800_0000)
         .status();
     match r {
         Ok(s) if s.success() => Ok(()),
         Ok(s) => Err(format!("paste script {path} exited with {s}")),
         Err(e) => Err(format!("paste script {path}: {e}")),
-    }
-}
-
-/// Whether `token`'s process runs elevated.
-unsafe fn elevated(process: windows::Win32::Foundation::HANDLE) -> bool {
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
-    use windows::Win32::System::Threading::OpenProcessToken;
-    let mut token = HANDLE::default();
-    if OpenProcessToken(process, TOKEN_QUERY, &mut token).is_err() {
-        return false;
-    }
-    let mut e = TOKEN_ELEVATION::default();
-    let mut len = 0u32;
-    let ok = GetTokenInformation(token, TokenElevation, Some(&mut e as *mut _ as _), std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut len).is_ok();
-    let _ = CloseHandle(token);
-    ok && e.TokenIsElevated != 0
-}
-
-/// Windows drops synthetic input into an app running as administrator when
-/// hasty does not, without any error; Handy reports it, and so do we.
-pub fn target_is_elevated() -> bool {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
-    unsafe {
-        if elevated(GetCurrentProcess()) {
-            return false;
-        }
-        let w = GetForegroundWindow();
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(w, Some(&mut pid));
-        if pid == 0 {
-            return false;
-        }
-        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
-        let r = elevated(h);
-        let _ = CloseHandle(h);
-        r
-    }
-}
-
-/// Why a paste failed, for the overlay notice.
-pub const ELEVATED: &str = "elevated";
-
-fn paste_chord(method: &str) {
-    match method {
-        "shift_insert" => chord(&[VK_SHIFT], VK_INSERT),
-        "ctrl_shift_v" => chord(&[VK_CONTROL, VK_SHIFT], VK_V),
-        _ => chord(&[VK_CONTROL], VK_V),
-    }
-}
-
-fn submit_key(key: &str) {
-    match key {
-        "ctrl_enter" => chord(&[VK_CONTROL], VK_RETURN),
-        "shift_enter" => chord(&[VK_SHIFT], VK_RETURN),
-        "super_enter" => chord(&[VK_LWIN], VK_RETURN),
-        _ => chord(&[], VK_RETURN),
     }
 }
 
@@ -157,7 +119,7 @@ pub fn deliver(cfg: &Config, text: &str) -> Result<(), String> {
     let after = Duration::from_millis(o.paste_delay_after_ms);
     let keep_clipboard = o.clipboard != "copy";
     match o.paste_method.as_str() {
-        "direct" | "type" => type_text(text),
+        "direct" | "type" => type_text(text, &o.typing_tool)?,
         "external_script" => run_script(&o.script, text)?,
         "none" => {
             if !keep_clipboard {
@@ -165,17 +127,18 @@ pub fn deliver(cfg: &Config, text: &str) -> Result<(), String> {
             }
         }
         m => {
+            #[cfg(windows)]
             if o.reliable_paste {
                 let key = o.auto_submit_key.clone();
                 let submit: Option<Box<dyn Fn() + Send + Sync>> = o.auto_submit.then(|| {
                     Box::new(move || {
                         std::thread::sleep(before);
-                        submit_key(&key)
+                        let _ = submit_key(&key);
                     }) as Box<dyn Fn() + Send + Sync>
                 });
                 let chord = || {
                     std::thread::sleep(before);
-                    paste_chord(m)
+                    let _ = paste_chord(m);
                 };
                 match crate::paste_tx::paste(text, !keep_clipboard, chord, submit) {
                     // Auto-submit waits for the app's read, in paste_tx.
@@ -183,27 +146,38 @@ pub fn deliver(cfg: &Config, text: &str) -> Result<(), String> {
                     Err(e) => log!("reliable paste unavailable ({e}); using the plain paste"),
                 }
             }
-            let mut cb = arboard::Clipboard::new().map_err(|e| format!("clipboard: {e}"))?;
-            let previous = if keep_clipboard { cb.get_text().ok() } else { None };
-            cb.set_text(text).map_err(|e| format!("clipboard: {e}"))?;
+            let previous = if keep_clipboard { get_clipboard() } else { None };
+            #[cfg(target_os = "linux")]
+            let previous_primary = if m == "shift_insert" {
+                let p = primary::get();
+                primary::set(text).ok().map(|()| p)
+            } else {
+                None
+            };
+            put_clipboard(text)?;
             std::thread::sleep(before);
-            paste_chord(m);
-            if let Some(prev) = previous {
+            let r = paste_chord(m);
+            if keep_clipboard {
                 // The target app reads the clipboard asynchronously; give it time.
                 std::thread::sleep(after);
-                let _ = cb.set_text(prev);
+                match previous {
+                    Some(prev) => set_clipboard(&prev),
+                    // Nothing was there: don't leave the transcript behind.
+                    None => {
+                        let _ = with_clipboard(|c| c.clear());
+                    }
+                }
             }
+            #[cfg(target_os = "linux")]
+            if let Some(p) = previous_primary {
+                let _ = primary::set(p.as_deref().unwrap_or(""));
+            }
+            r?;
         }
     }
     if o.auto_submit {
         std::thread::sleep(before);
-        submit_key(&o.auto_submit_key);
+        submit_key(&o.auto_submit_key)?;
     }
     Ok(())
-}
-
-fn set_clipboard(text: &str) {
-    if let Ok(mut cb) = arboard::Clipboard::new() {
-        let _ = cb.set_text(text);
-    }
 }

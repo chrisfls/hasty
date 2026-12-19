@@ -1,0 +1,150 @@
+//! Windows: a low-level keyboard hook, or RegisterHotKey. The hook only
+//! compares a few integers and posts to a channel, so it never stalls typing.
+
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::Sender;
+use std::sync::Mutex;
+use std::time::Instant;
+
+use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, SetWindowsHookExW, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, WH_KEYBOARD_LL,
+    WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+};
+
+use super::{send, Action, Combo, KeyEvent, ALT, BINDINGS, CTRL, HELD, HOOK, MODE, RECORDING, REGISTER, SHIFT, TX, WIN};
+
+/// Installs the hook on the calling thread, which must pump messages.
+pub fn install(tx: Sender<KeyEvent>) {
+    let _ = TX.set(Mutex::new(tx));
+    unsafe {
+        let _: HHOOK = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0).expect("keyboard hook");
+    }
+}
+
+fn mods_now() -> u8 {
+    let down = |vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| unsafe {
+        GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000 != 0
+    };
+    let mut m = 0;
+    if down(VK_CONTROL) {
+        m |= CTRL;
+    }
+    if down(VK_SHIFT) {
+        m |= SHIFT;
+    }
+    if down(VK_MENU) {
+        m |= ALT;
+    }
+    if down(VK_LWIN) || down(VK_RWIN) {
+        m |= WIN;
+    }
+    m
+}
+
+unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 {
+        let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+        // Our own SendInput (the paste) must pass through untouched.
+        if kb.flags & LLKHF_INJECTED == Default::default() && handle(kb.vkCode, wparam.0 as u32) {
+            return LRESULT(1);
+        }
+    }
+    CallNextHookEx(None, code, wparam, lparam)
+}
+
+/// True when the key is ours and must not reach the focused app.
+fn handle(vk: u32, msg: u32) -> bool {
+    let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+    let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+    let mut held = HELD.lock().unwrap();
+    if let Some((hvk, _)) = *held {
+        if hvk == vk {
+            if up {
+                *held = None;
+                send(KeyEvent::Up(Instant::now()));
+            }
+            return true; // swallow auto-repeat and the release
+        }
+    }
+    if !down || MODE.load(Ordering::Relaxed) != HOOK {
+        return false;
+    }
+    let b = BINDINGS.read().unwrap();
+    let m = mods_now();
+    let now = Combo { mods: m, vk };
+    if (now == b.transcribe || now == b.post) && !settings_focused() {
+        let action = if now == b.post { Action::PostProcess } else { Action::Transcribe };
+        *held = Some((vk, action));
+        send(KeyEvent::Down(action, Instant::now()));
+        return true;
+    }
+    if RECORDING.load(Ordering::Relaxed) && now == b.cancel {
+        send(KeyEvent::Cancel);
+        return true;
+    }
+    false
+}
+
+const ID_TRANSCRIBE: i32 = 1;
+const ID_POST: i32 = 2;
+const ID_CANCEL: i32 = 3;
+
+/// In the register_hotkey mode, (re)registers the shortcuts on the calling
+/// thread, which must be the one that pumps WM_HOTKEY. The cancel key is held
+/// only while recording, like the hook does. Other modes unregister them all.
+pub fn sync_registered(recording: bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+    };
+    unsafe {
+        for id in [ID_TRANSCRIBE, ID_POST, ID_CANCEL] {
+            let _ = UnregisterHotKey(None, id);
+        }
+    }
+    if MODE.load(Ordering::Relaxed) != REGISTER {
+        return;
+    }
+    let b = BINDINGS.read().unwrap();
+    let mut wanted = vec![(ID_TRANSCRIBE, b.transcribe)];
+    if b.post != b.transcribe {
+        wanted.push((ID_POST, b.post));
+    }
+    if recording {
+        wanted.push((ID_CANCEL, b.cancel));
+    }
+    for (id, c) in wanted {
+        let mut m = MOD_NOREPEAT;
+        for (bit, flag) in [(CTRL, MOD_CONTROL), (SHIFT, MOD_SHIFT), (ALT, MOD_ALT), (WIN, MOD_WIN)] {
+            if c.mods & bit != 0 {
+                m |= flag;
+            }
+        }
+        if let Err(e) = unsafe { RegisterHotKey(None, id, m, c.vk) } {
+            crate::log!("hotkeys: could not register shortcut {id}: {e} (another app may own it)");
+        }
+    }
+}
+
+/// A WM_HOTKEY from sync_registered's shortcuts.
+pub fn on_hotkey(id: usize) {
+    match id as i32 {
+        ID_CANCEL => send(KeyEvent::Cancel),
+        ID_TRANSCRIBE if !settings_focused() => send(KeyEvent::Toggle(Action::Transcribe, Instant::now())),
+        ID_POST if !settings_focused() => send(KeyEvent::Toggle(Action::PostProcess, Instant::now())),
+        _ => {}
+    }
+}
+
+/// True while the settings panel has focus, so you can record a new hotkey
+/// there instead of starting a recording.
+fn settings_focused() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
+    let mut buf = [0u16; 32];
+    let n = unsafe { GetWindowTextW(GetForegroundWindow(), &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..n]) == crate::settings::TITLE
+}
+
