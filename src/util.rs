@@ -74,6 +74,21 @@ pub fn init_allocator() {
     }
 }
 
+/// ALSA prints "Unknown PCM pipewire" and the like to stderr for every
+/// device config it cannot load while listing microphones. hasty logs its
+/// own audio errors, so drop those.
+pub fn quiet_alsa() {
+    #[cfg(target_os = "linux")]
+    unsafe extern "C" fn ignore(_: *const libc::c_char, _: libc::c_int, _: *const libc::c_char, _: libc::c_int, _: *const libc::c_char) {}
+    // The handler is C-variadic; a function that ignores the extra
+    // arguments is safe to call that way on the x86_64 and aarch64 ABIs.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let h: alsa_sys::snd_lib_error_handler_t = std::mem::transmute(ignore as unsafe extern "C" fn(_, _, _, _, _));
+        alsa_sys::snd_lib_error_set_handler(h);
+    }
+}
+
 /// Returns freed but cached malloc memory to the system (glibc only).
 pub fn trim_freed_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]

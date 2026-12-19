@@ -194,8 +194,15 @@ pub fn system_languages() -> Vec<String> {
 pub fn system_languages() -> Vec<String> {
     let mut v: Vec<String> = std::env::var("LANGUAGE").unwrap_or_default().split(':').filter(|s| !s.is_empty()).map(String::from).collect();
     v.push(system_locale());
-    v.retain(|l| l != "C" && l != "POSIX");
-    v
+    // "pt_BR.UTF-8@euro" -> "pt-BR".
+    let mut out: Vec<String> = Vec::new();
+    for l in v {
+        let l = l.split(['.', '@']).next().unwrap_or_default().replace('_', "-");
+        if !l.is_empty() && l != "C" && l != "POSIX" && !out.contains(&l) {
+            out.push(l);
+        }
+    }
+    out
 }
 
 /// Switches the UI language. `setting` is app.language.

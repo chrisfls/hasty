@@ -1908,6 +1908,7 @@ dependencies = [
 name = "hasty"
 version = "0.1.0"
 dependencies = [
+ "alsa-sys",
  "arboard",
  "cpal",
  "earshot",

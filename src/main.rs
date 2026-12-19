@@ -32,6 +32,7 @@ use config::Config;
 
 fn main() {
     util::init_allocator();
+    util::quiet_alsa();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("settings") {
         let page = args.get(1).map(String::as_str);

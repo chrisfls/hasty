@@ -39,6 +39,8 @@ transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["vu
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 # Wayland clipboard too.
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+# Already in the tree through cpal; used to quiet ALSA's stderr chatter.
+alsa-sys = "0.3"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.21", default-features = false }
