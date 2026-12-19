@@ -77,6 +77,19 @@ impl App {
                     );
                 },
             );
+            #[cfg(target_os = "linux")]
+            if o.paste_method == "direct" {
+                let mut options = vec![("auto", "Auto (Recommended)")];
+                options.extend(crate::output::typing_tools().into_iter().map(|t| (t, t)));
+                ui::row(
+                    ui,
+                    "Typing Tool",
+                    "Choose which Linux typing tool to use for Direct paste method. Auto will automatically detect and use the best available tool for your system.",
+                    |ui| {
+                        ui::choice(ui, "typing_tool", &mut o.typing_tool, &options);
+                    },
+                );
+            }
             if o.paste_method == "external_script" {
                 ui::row(ui, "", "", |ui| {
                     ui::text_field(ui, &mut o.script, "C:\\path\\to\\your\\script.ps1"); // no-tr

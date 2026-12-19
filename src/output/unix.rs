@@ -340,3 +340,9 @@ mod linux {
 
 #[cfg(target_os = "linux")]
 pub use linux::wayland;
+
+/// The typing tools on PATH, for the settings list, as Handy offers them.
+#[cfg(target_os = "linux")]
+pub fn typing_tools() -> Vec<&'static str> {
+    ["wtype", "kwtype", "dotool", "ydotool", "xdotool"].into_iter().filter(|t| which(t)).collect()
+}

@@ -192,6 +192,8 @@ impl App {
                 "Auto mode only: how long (in milliseconds) the shortcut must be held before it counts as a hold instead of a tap. Lower if short holds keep leaving recording on; raise if deliberate taps get treated as holds.",
                 |ui| ui::number(ui, &mut h.hold_threshold_ms, 50..=2000, "ms"), // no-tr
             );
+            // hasty has it on Windows only.
+            #[cfg(windows)]
             ui::toggle(
                 ui,
                 "Reliable Paste (Beta)",

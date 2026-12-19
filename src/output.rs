@@ -20,6 +20,8 @@ mod unix;
 use unix as platform;
 
 pub use platform::target_is_elevated;
+#[cfg(target_os = "linux")]
+pub use platform::typing_tools;
 use platform::{paste_chord, submit_key, type_text, wait_for_modifiers};
 
 /// Why a paste failed, for the overlay notice.
