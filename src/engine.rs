@@ -139,7 +139,13 @@ impl Engine {
         if self.silero.is_none() {
             init_backends();
             let name = "silero-vad-v6.2-F32.gguf";
-            let path = [exe_dir().join(name), Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(name)]
+            // Beside the exe (Windows zip), in ../share/hasty (install.sh), or
+            // in the checkout it was built from.
+            let path = [
+                exe_dir().join(name),
+                exe_dir().join("../share/hasty").join(name),
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(name),
+            ]
                 .into_iter()
                 .find(|p| p.is_file())
                 .unwrap_or_else(|| exe_dir().join(name));
