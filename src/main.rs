@@ -17,7 +17,7 @@ mod langdetect;
 mod mute;
 mod output;
 mod overlay;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod paste_tx;
 mod postprocess;
 mod settings;

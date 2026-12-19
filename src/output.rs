@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::config::Config;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::log;
 
 #[cfg(windows)]
@@ -129,7 +129,7 @@ pub fn deliver(cfg: &Config, text: &str) -> Result<(), String> {
             }
         }
         m => {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if o.reliable_paste {
                 let key = o.auto_submit_key.clone();
                 let submit: Option<Box<dyn Fn() + Send + Sync>> = o.auto_submit.then(|| {
