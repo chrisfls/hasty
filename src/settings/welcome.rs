@@ -84,6 +84,14 @@ fn plain(s: &str, keys: &str) -> String {
 impl App {
     pub(super) fn open_welcome(&mut self, preview: bool) {
         let from = if self.page == Page::Welcome { Page::General } else { self.page };
+        self.start_welcome(preview, from);
+        self.page = Page::Welcome;
+        self.capturing = None;
+    }
+
+    /// Starts the welcome. The backup comes first, so a preview restores the
+    /// languages suggested here.
+    pub(super) fn start_welcome(&mut self, preview: bool, from: Page) {
         self.welcome = Some(Welcome::new(preview, from, &self.cfg));
         // Start from the system's languages, as Handy does.
         let t = &mut self.cfg.transcription;
@@ -97,8 +105,6 @@ impl App {
                 }
             }
         }
-        self.page = Page::Welcome;
-        self.capturing = None;
     }
 
     /// Ends the welcome; a real run marks the app onboarded.
@@ -124,7 +130,7 @@ impl App {
     /// The whole window while the welcome runs.
     pub(super) fn page_welcome(&mut self, ui: &mut egui::Ui) {
         if self.welcome.is_none() {
-            self.welcome = Some(Welcome::new(false, Page::General, &self.cfg));
+            self.start_welcome(false, Page::General);
         }
         self.catalog();
         let (steps, step_i) = {

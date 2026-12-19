@@ -250,7 +250,7 @@ impl App {
             welcome: None,
         };
         if page == Page::Welcome {
-            a.welcome = Some(welcome::Welcome::new(false, Page::General, &a.cfg));
+            a.start_welcome(false, Page::General);
         }
         a.sync_buffers();
         a
