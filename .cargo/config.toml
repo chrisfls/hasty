@@ -1,3 +1,7 @@
-[env]
-# Prebuilt transcribe.cpp (import lib + DLLs). See README.
-TRANSCRIBE_DIR = { value = "vendor/transcribe", relative = true }
+# On Windows hasty links the prebuilt transcribe.cpp in vendor/transcribe
+# (an import lib and the DLLs Handy ships), so no cmake, no Vulkan SDK and no
+# C++ build. This override skips transcribe-cpp-sys's build script there;
+# build.rs emits the link lines and copies the DLLs next to hasty.exe.
+# Linux and macOS build transcribe.cpp from source with cmake (see README).
+[target.x86_64-pc-windows-msvc.transcribe]
+rustc-link-lib = []
