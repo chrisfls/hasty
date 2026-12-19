@@ -8,6 +8,8 @@
 set -eu
 cd "$(dirname "$0")"
 PREFIX=${PREFIX:-$HOME/.local}
+# rustup puts cargo here; login shells may not have it on PATH.
+command -v cargo >/dev/null || PATH="$HOME/.cargo/bin:$PATH"
 cargo build --release
 running=no
 if "$PREFIX/bin/hasty" status --json 2>/dev/null | grep -q '"running":true'; then

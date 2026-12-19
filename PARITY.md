@@ -2,6 +2,7 @@
 
 Every setting and action in Handy 0.10.3 (`src-tauri/src/settings.rs` and `src/components/settings/`), and where hasty stands.
 Each row names the hasty key in `config.toml`, so the panel, the `hasty config` command and the text file stay in sync.
+A row that applies to one system says so in its notes; the rest apply to Windows, Linux and macOS.
 
 ✅ done · ➖ does not apply to hasty (the reason is in the notes)
 
@@ -19,7 +20,7 @@ Each row names the hasty key in `config.toml`, so the panel, the `hasty config` 
 | Limit auto-detect to my languages | `transcription.language_detection` | ✅ | Downloads Handy's language detector when the model needs it |
 | Language detection window | `transcription.language_detection_window_secs` | ✅ | |
 | Chinese script (simplified / traditional) | `transcription.chinese_script` | ✅ | |
-| Start with the system | registry Run key | ✅ | |
+| Start with the system | panel | ✅ | Registry Run key on Windows, XDG autostart entry on Linux, LaunchAgent on macOS |
 | Start hidden | `app.start_hidden` | ✅ | |
 | Show tray icon | `app.show_tray_icon` | ✅ | |
 | App language | `app.language` | ✅ | Handy's 29 languages; Arabic and Hebrew lay out right to left |
@@ -36,7 +37,7 @@ Each row names the hasty key in `config.toml`, so the panel, the `hasty config` 
 | Clamshell microphone | `audio.clamshell_microphone` | ✅ | Takes effect on macOS, as in Handy |
 | Always-on microphone | `audio.always_on` | ✅ | |
 | Keep the stream open between takes | `audio.keep_open` | ✅ | |
-| AirPods mode | — | ➖ | macOS only, and hasty builds for Windows |
+| AirPods mode | `audio.airpods_mode` | ✅ | macOS, as in Handy: plays silence to a Bluetooth headset while recording so it stays in its microphone profile |
 | Mute while recording | `audio.mute_while_recording` | ✅ | |
 | Extra recording buffer | `audio.extra_buffer_ms` | ✅ | |
 | Audio feedback, volume | `feedback.sounds`, `feedback.volume` | ✅ | |
@@ -79,9 +80,9 @@ Each row names the hasty key in `config.toml`, so the panel, the `hasty config` 
 | External script | `output.script` | ✅ | |
 | Clipboard handling | `output.clipboard` | ✅ | |
 | Paste delays (before, after) | `output.paste_delay_ms`, `paste_delay_after_ms` | ✅ | |
-| Reliable paste | `output.reliable_paste` | ✅ | |
+| Reliable paste | `output.reliable_paste` | ✅ | Windows and macOS, as in Handy: restores the clipboard after the app reads it |
 | Auto-submit and its key | `output.auto_submit`, `auto_submit_key` | ✅ | Enter, Ctrl+Enter, Shift+Enter, Win+Enter |
-| Typing tool (wtype, ydotool, xdotool…) | — | ➖ | Linux only |
+| Typing tool (wtype, ydotool, dotool, xdotool) | `output.typing_tool` | ✅ | Linux, for the Direct method |
 
 ## Post-processing
 
@@ -113,7 +114,9 @@ Each row names the hasty key in `config.toml`, so the panel, the `hasty config` 
 | Live log viewer | panel, `hasty log -f` | ✅ | |
 | Keyboard diagnostic | panel, `hasty diagnose` | ✅ | |
 | Experimental features toggle | `app.experimental` | ✅ | |
-| Onboarding, and its preview | `app.onboarded`, `hasty settings welcome` | ✅ | |
+| Onboarding, and its preview | `app.onboarded`, `hasty settings welcome` | ✅ | Suggests the system's languages, as in Handy |
+| Portable mode | a `portable` file next to the executable | ✅ | Settings, history and models go in a `Data` folder beside it |
+| Transcription hook | `<data dir>/hooks/transcription` | ✅ | Gets the transcript on stdin and prints the text to paste |
 | What's new preview | Debug page | ✅ | |
 | Version and update check | About page, `hasty version --check` | ✅ | |
 | Donate link | — | ➖ | Points at Handy's donations, which are not hasty's to collect |
@@ -130,4 +133,6 @@ hasty adds `hasty config`, `models`, `provider`, `prompt`, `history`, `log`, `st
 
 ## Summary
 
-Every Handy setting and action that applies to hasty on Windows is done. The ➖ rows are macOS or Linux features, cleanup for files hasty never created, and Handy's donate link.
+Every Handy setting and action is done, on each system it applies to. The ➖ rows are cleanup for files hasty never created and Handy's donate link.
+
+Done is not tested everywhere: see the README for what has run on each system.
