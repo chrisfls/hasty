@@ -6,7 +6,7 @@
 //! with muda, tray/linux.rs as a StatusNotifierItem.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
@@ -245,7 +245,7 @@ pub fn run(cfg: Config, launch: Launch) {
 
 /// Drains the pending messages; false to quit. Linux handles them one by one.
 #[cfg(not(target_os = "linux"))]
-pub fn drain(app: &mut App, rx: &Receiver<Main>) -> bool {
+pub fn drain(app: &mut App, rx: &mpsc::Receiver<Main>) -> bool {
     while let Ok(m) = rx.try_recv() {
         if !app.handle(m) {
             return false;
