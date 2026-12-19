@@ -47,6 +47,9 @@ pub struct Audio {
     pub clamshell_microphone: String,
     /// Part of the output device name for the cues ("" = system default).
     pub output_device: String,
+    /// macOS: while recording from a Bluetooth headset, play silence on its
+    /// output so the headset switches to this Mac (Handy's AirPods mode).
+    pub airpods_mode: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

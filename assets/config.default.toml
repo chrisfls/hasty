@@ -25,6 +25,7 @@ extra_buffer_ms = 0        # keep recording this long after you stop
 channel = 0                # 0 = mix all channels; n = only channel n
 clamshell_microphone = ""  # used instead while the laptop lid is closed
 output_device = ""         # part of the device name for the cues; "" = default
+airpods_mode = false       # macOS: hold a Bluetooth headset with silent output while recording
 
 [engine]
 # "owner/repo/file.gguf" is looked up in the Hugging Face cache

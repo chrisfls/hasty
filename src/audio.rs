@@ -9,6 +9,9 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use crate::engine::SAMPLE_RATE;
 
+#[cfg(target_os = "macos")]
+mod headset_macos;
+
 /// Last input level (RMS, f32 bits) for the overlay meter.
 pub static LEVEL: AtomicU32 = AtomicU32::new(0);
 
@@ -24,6 +27,12 @@ pub struct Mic {
     rate: u32,
     pub device: String,
     pub channel: u16,
+    /// Name of the opened input device, for AirPods mode.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    name: String,
+    /// Silent output holding a Bluetooth headset while recording.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    headset: Mutex<Option<cpal::Stream>>,
 }
 
 /// Input device names, for the settings panel.
@@ -138,7 +147,8 @@ pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
     }
     .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
-    Ok(Mic { _stream: stream, buf, armed, rate, device: device_name.to_string(), channel })
+    let name = device.name().unwrap_or_default();
+    Ok(Mic { _stream: stream, buf, armed, rate, device: device_name.to_string(), channel, name, headset: Mutex::new(None) })
 }
 
 fn mix<T: Copy>(frame: &[T], only: Option<usize>, f: impl Fn(T) -> f32) -> f32 {
@@ -165,13 +175,63 @@ impl Mic {
         (resample_span(&b, self.rate as usize, SAMPLE_RATE, from, to), to)
     }
 
+    /// AirPods mode: while recording from a Bluetooth headset, plays silence
+    /// on its output, which moves the headset to this Mac. macOS only;
+    /// `take` releases it.
+    pub fn hold_headset(&self) {
+        #[cfg(target_os = "macos")]
+        {
+            let mut held = self.headset.lock().unwrap();
+            if held.is_some() {
+                return;
+            }
+            let Some(out) = headset_macos::bluetooth_output_name(&self.name) else {
+                return;
+            };
+            match silent_output(&out) {
+                Ok(s) => {
+                    crate::log!("holding the headset: silent output on {out}");
+                    *held = Some(s);
+                }
+                Err(e) => crate::log!("cannot hold the headset ({out}): {e}"),
+            }
+        }
+    }
+
     /// Stops collecting and returns 16 kHz mono PCM.
     pub fn take(&self) -> Vec<f32> {
         self.armed.store(false, Ordering::Relaxed);
+        if self.headset.lock().unwrap().take().is_some() {
+            crate::log!("released the headset");
+        }
         LEVEL.store(0, Ordering::Relaxed);
         let pcm = std::mem::take(&mut *self.buf.lock().unwrap());
         resample(&pcm, self.rate as usize, SAMPLE_RATE)
     }
+}
+
+/// A stream playing silence on the output device named `name`.
+#[cfg(target_os = "macos")]
+fn silent_output(name: &str) -> Result<cpal::Stream, String> {
+    let device = cpal::default_host()
+        .output_devices()
+        .map_err(|e| e.to_string())?
+        .find(|d| d.name().is_ok_and(|n| n == name))
+        .ok_or("the output device is gone")?;
+    let config = device.default_output_config().map_err(|e| e.to_string())?;
+    let format = config.sample_format();
+    // All-zero bytes are silence only for signed and float samples.
+    if !matches!(
+        format,
+        cpal::SampleFormat::F32 | cpal::SampleFormat::F64 | cpal::SampleFormat::I8 | cpal::SampleFormat::I16 | cpal::SampleFormat::I32
+    ) {
+        return Err(format!("unsupported output sample format {format:?}"));
+    }
+    let stream = device
+        .build_output_stream_raw(&config.config(), format, |d: &mut cpal::Data, _: &_| d.bytes_mut().fill(0), |_| {}, None)
+        .map_err(|e| e.to_string())?;
+    stream.play().map_err(|e| e.to_string())?;
+    Ok(stream)
 }
 
 /// Input samples a filter window reaches on each side, at most.

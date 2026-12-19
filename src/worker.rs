@@ -272,6 +272,9 @@ fn start(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>, action: Actio
         mute::mute();
     }
     m.arm();
+    if cfg.audio.airpods_mode {
+        m.hold_headset();
+    }
     RECORDING.store(true, Ordering::Relaxed);
     if overlay_on(cfg) {
         overlay::set(State::Recording);

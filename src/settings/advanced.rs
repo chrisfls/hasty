@@ -297,6 +297,13 @@ impl App {
                     "Keeps the microphone stream open for 30 seconds after recording stops, reducing latency for back-to-back transcriptions. May degrade Bluetooth audio quality while active.",
                     &mut self.cfg.audio.keep_open,
                 );
+                #[cfg(target_os = "macos")]
+                ui::toggle(
+                    ui,
+                    "AirPods Mode",
+                    "Automatically switches AirPods to the Mac for transcription when an iPhone is playing audio. Without this, recordings can come back silent.",
+                    &mut self.cfg.audio.airpods_mode,
+                );
                 ui::row(
                     ui,
                     "Voice Activity Backend",

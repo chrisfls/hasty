@@ -48,6 +48,9 @@ tray-icon = { version = "0.21", default-features = false }
 [target.'cfg(target_os = "macos")'.dependencies]
 transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["metal"] }
 objc2 = "0.6"
+# CoreAudio, for AirPods mode. Already in the tree through cpal.
+objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFString"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDate", "NSString", "NSRunLoop"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSRunningApplication", "NSResponder"] }
 
