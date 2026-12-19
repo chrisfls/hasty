@@ -9,8 +9,6 @@ as its own process only while open, a `hasty` command line, and a TOML file.
 >   pasting, typing and the command line have run. Wayland has not been tried.
 > - **macOS** (Apple Silicon): builds; the command line, transcription and Reliable
 >   Paste have run. The tray, panel, pill and hotkeys have not been tried yet.
->
-> No Linux or macOS binaries yet: install from source.
 
 Idle: ~14 MB working set, ~2 MB private (Handy with WebView2: ~250 MB).
 The settings panel adds ~110 MB while open and nothing once closed.
@@ -38,7 +36,19 @@ history and models in `%APPDATA%\hasty`; `-Purge` deletes those too.
 
 ### Linux and macOS
 
-Install the build tools (see [Build](#build)), then from a checkout:
+Each release has a `linux-x64` and a `macos-arm64` tarball holding `bin/hasty` and
+`share/hasty/` (the VAD model). Unpack it into `~/.local`, or any prefix:
+
+```sh
+v=v0.2.0 os=linux-x64     # or macos-arm64
+curl -fL https://github.com/chrisfls/hasty/releases/download/$v/hasty-$v-$os.tar.gz | tar -xz -C ~/.local
+```
+
+The Linux build needs glibc 2.39 or newer (Debian 13, Ubuntu 24.04, Fedora 40), with
+`libvulkan1` and `libasound2`. The macOS build needs macOS 11 on Apple Silicon; the
+first recording asks for the microphone, and pasting needs Accessibility access.
+
+To build from a checkout instead, install the build tools (see [Build](#build)), then:
 
 ```sh
 ./install.sh              # builds and installs into ~/.local
@@ -104,3 +114,6 @@ hasty transcribe a.wav --post # test the engine and post-processing from a shell
 `.\tools\package.ps1` builds and packs `dist\hasty-v<version>-windows-x64.zip`: `hasty.exe`,
 the DLLs from `vendor/transcribe/bin`, `assets/silero-vad-v6.2-F32.gguf` and the install
 scripts, plus the `.sha256` file that `install.ps1` checks.
+
+`tools/package.sh` does the same on Linux and macOS: `dist/hasty-v<version>-<os>-<arch>.tar.gz`
+with `bin/hasty` and `share/hasty/`, and its `.sha256` file.
