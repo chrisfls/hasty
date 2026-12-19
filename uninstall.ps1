@@ -29,18 +29,20 @@ function Uninstall-Hasty {
     if (-not $installDir) { $installDir = Join-Path $env:LOCALAPPDATA 'Programs\hasty' }
     $exe = Join-Path $installDir 'hasty.exe'
 
-    if (Get-Process -Name hasty -ErrorAction SilentlyContinue) {
+    # Only the hasty installed here; a build or another install is left alone.
+    $full = [IO.Path]::GetFullPath($exe)
+    $mine = { Get-Process -Name hasty -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -eq $full } }
+    if (& $mine) {
         Write-Step 'Stopping hasty'
-        if (Test-Path -LiteralPath $exe) {
-            & $exe quit 2>$null | Out-Null
-            Start-Sleep -Milliseconds 800
-        }
-        Get-Process -Name hasty -ErrorAction SilentlyContinue | Stop-Process -Force
+        & $exe quit 2>$null | Out-Null
+        Start-Sleep -Milliseconds 800
+        & $mine | Stop-Process -Force
         Start-Sleep -Milliseconds 300
     }
 
     $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-    if (Get-ItemProperty -Path $run -Name hasty -ErrorAction SilentlyContinue) {
+    $entry = (Get-ItemProperty -Path $run -Name hasty -ErrorAction SilentlyContinue).hasty
+    if ($entry -and $entry.Trim('"') -eq $full) {
         Write-Step 'Turning off start with Windows'
         Remove-ItemProperty -Path $run -Name hasty
     }

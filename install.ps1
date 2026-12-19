@@ -73,17 +73,25 @@ function Test-Checksum([string]$File) {
     Write-Host '    sha256 ok'
 }
 
+# The hasty processes started from $InstallDir. One started from elsewhere
+# (a build, another install) is left alone.
+function Get-HastyIn([string]$InstallDir) {
+    $exe = [IO.Path]::GetFullPath((Join-Path $InstallDir 'hasty.exe'))
+    Get-Process -Name hasty -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -eq $exe }
+}
+
 function Stop-Hasty([string]$InstallDir) {
-    $running = Get-Process -Name hasty -ErrorAction SilentlyContinue
-    if (-not $running) { return $false }
-    Write-Step 'Stopping the running hasty'
-    $exe = Join-Path $InstallDir 'hasty.exe'
-    if (Test-Path -LiteralPath $exe) {
-        # Ask it to quit cleanly first, so it saves its state.
-        & $exe quit 2>$null | Out-Null
-        Start-Sleep -Milliseconds 800
+    if (-not (Get-HastyIn $InstallDir)) {
+        if (Get-Process -Name hasty -ErrorAction SilentlyContinue) {
+            Write-Host '    another hasty is running from elsewhere; quit it to use this one' -ForegroundColor Yellow
+        }
+        return $false
     }
-    Get-Process -Name hasty -ErrorAction SilentlyContinue | Stop-Process -Force
+    Write-Step 'Stopping the running hasty'
+    # Ask it to quit cleanly first, so it saves its state.
+    & (Join-Path $InstallDir 'hasty.exe') quit 2>$null | Out-Null
+    Start-Sleep -Milliseconds 800
+    Get-HastyIn $InstallDir | Stop-Process -Force
     Start-Sleep -Milliseconds 300
     return $true
 }
