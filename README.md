@@ -29,7 +29,8 @@ irm https://raw.githubusercontent.com/chrisfls/hasty/master/install.ps1 | iex
 
 It installs the newest release into `%LOCALAPPDATA%\Programs\hasty` for the current
 user (no administrator rights), adds it to PATH and the Start menu, and starts hasty.
-Run it again to update.
+To update, click "Update available" in the settings panel, run `hasty update --install`,
+or run it again.
 
 `install.ps1 -Version v0.1.0 -Dir <folder> -Zip <file> -NoPath -NoShortcut -NoStart`
 covers the other cases. `uninstall.ps1` removes everything but your settings,

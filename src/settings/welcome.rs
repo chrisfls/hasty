@@ -271,11 +271,12 @@ impl App {
             let desc = plain(&trf("Menus in <b>{{language}}</b>", &[("language", &shown)]), "");
             ui::row(ui, "App language", desc, |ui| {
                 let before = self.cfg.app.language.clone();
-                ui::combo("welcome-app-lang").selected_text(shown).width(ui::CTRL_W).height(360.0).show_ui(ui, |ui| {
+                let r = ui::combo("welcome-app-lang").selected_text(&shown).width(ui::CTRL_W).height(360.0).show_ui(ui, |ui| {
                     for c in i18n::CODES {
                         ui.selectable_value(&mut self.cfg.app.language, c.to_string(), i18n::native_name(c));
                     }
                 });
+                ui::named(&r.response, &shown);
                 lang_changed = before != self.cfg.app.language;
             });
         });

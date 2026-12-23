@@ -487,6 +487,8 @@ impl App {
             } else {
                 ui::wrapped(ui, text, true);
             }
+            let links = long || e.raw.is_some();
+            if links {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
                 let link = |ui: &mut egui::Ui, label: String| {
@@ -500,6 +502,7 @@ impl App {
                     act = Some(Act::Raw);
                 }
             });
+            }
         }
         if let Some(secs) = secs {
             let player = view.player.as_ref().filter(|(t, _)| t == time).map(|(_, p)| p);
