@@ -18,9 +18,11 @@ serde_json = "1.0.157"
 egui = { version = "0.38.1", default-features = false, features = ["monochrome_emoji_fonts"] }
 sha2 = "0.10"
 # Audio files for `hasty transcribe` and the history (Handy's formats).
-symphonia = { version = "0.5.5", default-features = false, features = ["aac", "alac", "isomp4", "mp3", "aiff", "flac", "vorbis", "ogg", "wav", "pcm"] }
+symphonia = { version = "0.5.5", default-features = false, features = ["aac", "alac", "isomp4", "mp3", "aiff", "flac", "vorbis", "ogg", "mkv", "caf", "wav", "pcm"] }
 # Opus voice notes, which symphonia cannot decode. Pure Rust, no cmake.
 opus-pure = "0.2"
+# The language of a transcript, when the model does not say, as in Handy.
+whatlang = "0.16"
 # The light VAD (vad_backend = "earshot").
 earshot = "1.2.2"
 # Chinese script conversion (transcription.chinese_script).

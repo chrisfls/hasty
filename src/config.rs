@@ -493,7 +493,7 @@ pub fn available_models() -> Vec<String> {
             for snap in snaps.flatten() {
                 for f in std::fs::read_dir(snap.path()).into_iter().flatten().flatten() {
                     let file = f.file_name().to_string_lossy().into_owned();
-                    if file.ends_with(".gguf") && !file.contains("vad") {
+                    if file.ends_with(".gguf") && !file.contains("vad") && is_speech_model(&f.path()) {
                         out.push(format!("{owner}/{r}/{file}"));
                     }
                 }
@@ -502,7 +502,8 @@ pub fn available_models() -> Vec<String> {
     }
     for f in std::fs::read_dir(models_dir()).into_iter().flatten().flatten() {
         let file = f.file_name().to_string_lossy().into_owned();
-        if file.ends_with(".gguf") {
+        // Whisper's older files too, which the engine reads.
+        if file.ends_with(".gguf") || (file.ends_with(".bin") && head(&f.path(), 4) == *b"lmgg") {
             out.push(file);
         }
     }
@@ -513,6 +514,39 @@ pub fn available_models() -> Vec<String> {
     out.sort();
     out.dedup();
     out
+}
+
+fn head(path: &std::path::Path, n: u64) -> Vec<u8> {
+    use std::io::Read;
+    let mut v = Vec::new();
+    let _ = std::fs::File::open(path).and_then(|f| f.take(n).read_to_end(&mut v));
+    v
+}
+
+/// Whether the engine can transcribe with the .gguf file at `path`, going by
+/// its general.architecture: the Hugging Face cache has the chat models of
+/// other programs too. One that does not say it first is let through.
+fn is_speech_model(path: &std::path::Path) -> bool {
+    const SPEECH: [&str; 20] = [
+        "canary", "canary_qwen", "cohere_asr", "cohere_v2", "funasr_nano", "gigaam", "granite_speech", "granite_speech5_ctc", "granite_speech_nar", "medasr",
+        "moonshine", "moonshine_streaming", "moss", "parakeet", "qwen3_asr", "sava", "sensevoice", "voxtral", "voxtral_realtime", "whisper",
+    ];
+    architecture(&head(path, 256)).is_none_or(|a| SPEECH.contains(&a.as_str()))
+}
+
+/// The value of general.architecture, when it is the first key of a GGUF
+/// file, as writers put it.
+fn architecture(h: &[u8]) -> Option<String> {
+    let text = |at: usize| {
+        let n = u64::from_le_bytes(h.get(at..at + 8)?.try_into().ok()?) as usize;
+        Some((h.get(at + 8..(at + 8).checked_add(n)?)?, at + 8 + n))
+    };
+    // Magic, version, and the numbers of tensors and keys.
+    h.starts_with(b"GGUF").then_some(())?;
+    let (key, at) = text(24)?;
+    // 8 is a string.
+    (key == b"general.architecture" && h.get(at..at + 4)? == 8u32.to_le_bytes()).then_some(())?;
+    Some(String::from_utf8_lossy(text(at + 4)?.0).into_owned())
 }
 
 /// Allowed values of the settings that take one of a fixed set.
@@ -587,6 +621,22 @@ fn to_item(key: &str, v: &toml::Value) -> Result<toml_edit::Item, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_what_a_model_is() {
+        let mut h = b"GGUF\x03\0\0\0".to_vec();
+        h.extend([0; 16]);
+        let text = |h: &mut Vec<u8>, s: &str| {
+            h.extend((s.len() as u64).to_le_bytes());
+            h.extend(s.as_bytes());
+        };
+        text(&mut h, "general.architecture");
+        h.extend(8u32.to_le_bytes());
+        text(&mut h, "llama");
+        assert_eq!(architecture(&h).as_deref(), Some("llama"));
+        assert_eq!(architecture(&h[..h.len() - 1]), None);
+        assert_eq!(architecture(b"lmgg"), None);
+    }
 
     #[test]
     fn one_bad_value_leaves_the_others() {

@@ -727,7 +727,7 @@ fn combo_name(key: egui::Key, m: egui::Modifiers, win: bool) -> String {
 }
 
 pub fn short_model(m: &str) -> String {
-    m.rsplit(['/', '\\']).next().unwrap_or(m).trim_end_matches(".gguf").to_string()
+    m.rsplit(['/', '\\']).next().unwrap_or(m).trim_end_matches(".gguf").trim_end_matches(".bin").to_string()
 }
 
 #[cfg(test)]

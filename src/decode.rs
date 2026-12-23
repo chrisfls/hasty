@@ -1,5 +1,5 @@
 //! Audio files to 16 kHz mono PCM, for `hasty transcribe` and the history:
-//! WAV, MP3, FLAC, OGG Vorbis, M4A/AAC/ALAC, AIFF (symphonia) and Opus
+//! WAV, MP3, FLAC, OGG Vorbis, M4A/AAC/ALAC, AIFF, WebM (symphonia) and Opus
 //! (opus-pure), the formats Handy's file transcription takes.
 
 use std::fs::File;
@@ -53,7 +53,7 @@ fn opus(path: &Path) -> Result<(Vec<f32>, u32, usize), String> {
 
 fn symphonia(path: &Path) -> Result<(Vec<f32>, u32, usize), String> {
     use symphonia::core::audio::SampleBuffer;
-    use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+    use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL, CODEC_TYPE_OPUS};
     use symphonia::core::errors::Error;
     use symphonia::core::formats::FormatOptions;
     use symphonia::core::io::MediaSourceStream;
@@ -78,10 +78,24 @@ fn symphonia(path: &Path) -> Result<(Vec<f32>, u32, usize), String> {
     let id = track.id;
     let mut rate = track.codec_params.sample_rate.unwrap_or(SAMPLE_RATE as u32);
     let mut ch = track.codec_params.channels.map(|c| c.count()).unwrap_or(1);
+    let mut out = Vec::new();
+    // Opus in WebM or MP4, as browsers record it.
+    if track.codec_params.codec == CODEC_TYPE_OPUS {
+        let ch = ch.clamp(1, 2);
+        let mut dec = opus_pure::OpusHead::new(ch as u8, 48_000).and_then(|h| h.decoder(SAMPLE_RATE as i32)).map_err(|e| e.to_string())?;
+        let mut block = vec![0.0f32; opus_pure::MAX_PACKET_SAMPLES * ch];
+        while let Ok(p) = format.next_packet() {
+            if p.track_id() == id {
+                if let Ok(n) = dec.decode(&p.data, opus_pure::MAX_PACKET_SAMPLES, &mut block) {
+                    out.extend_from_slice(&block[..n * ch]);
+                }
+            }
+        }
+        return Ok((out, SAMPLE_RATE as u32, ch));
+    }
     let mut dec = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .map_err(|e| format!("unsupported codec: {e}"))?;
-    let mut out = Vec::new();
     loop {
         let packet = match format.next_packet() {
             Ok(p) => p,

@@ -27,6 +27,10 @@ fn chord(mods: &[Key], k: Key) -> Result<(), String> {
             e.key(m, Direction::Press)?;
         }
         let r = e.key(k, Direction::Click);
+        if !mods.is_empty() {
+            // As Handy: some apps look at the modifier only a moment later.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
         for &m in mods.iter().rev() {
             e.key(m, Direction::Release)?;
         }

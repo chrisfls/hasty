@@ -31,6 +31,23 @@ pub fn supported_code<'a>(language: &str, supported: &'a [String]) -> Option<&'a
         .or_else(|| supported.iter().find(|c| canonical(c) == canonical(language)))
 }
 
+/// The language of `text`, one of `supported`, when there is no doubt: a wrong
+/// one would delete real words as fillers, such as the Portuguese "um".
+pub fn written_in(text: &str, supported: &[String]) -> Option<&'static str> {
+    use whatlang::{Detector, Lang::*};
+    // Those where it matters, and those they could be taken for.
+    const LANGS: [(&str, whatlang::Lang); 43] = [
+        ("en", Eng), ("de", Deu), ("fr", Fra), ("zh", Cmn), ("pt", Por), ("es", Spa), ("it", Ita), ("nl", Nld), ("pl", Pol), ("ro", Ron), ("cs", Ces),
+        ("sk", Slk), ("sl", Slv), ("hr", Hrv), ("sr", Srp), ("hu", Hun), ("fi", Fin), ("et", Est), ("lv", Lav), ("lt", Lit), ("sv", Swe), ("da", Dan),
+        ("nb", Nob), ("tr", Tur), ("vi", Vie), ("id", Ind), ("fil", Tgl), ("ca", Cat), ("la", Lat), ("af", Afr), ("ru", Rus), ("uk", Ukr), ("bg", Bul),
+        ("be", Bel), ("mk", Mkd), ("el", Ell), ("ar", Ara), ("fa", Pes), ("he", Heb), ("hi", Hin), ("ja", Jpn), ("ko", Kor), ("th", Tha),
+    ];
+    let can: Vec<_> = LANGS.iter().filter(|(c, _)| supported.is_empty() || supported.iter().any(|s| canonical(s) == *c)).collect();
+    let info = if can.is_empty() { None } else { Detector::with_allowlist(can.iter().map(|l| l.1).collect()).detect(text) }?;
+    let sure = info.is_reliable() && info.confidence() >= 0.9;
+    can.iter().find(|l| sure && l.1 == info.lang()).map(|l| l.0)
+}
+
 fn recognition(language: &str) -> &str {
     match language {
         "zh-Hans" | "zh-Hant" => "zh",
@@ -325,6 +342,15 @@ mod tests {
         let l = codes(langs);
         let m = ModelLanguages { languages: &l, detects, streaming };
         plan(intent, &codes(spoken), &m, always, &codes(LABELS))
+    }
+
+    #[test]
+    fn the_text_tells_the_language() {
+        let all = ["en", "pt", "es", "de"].map(String::from);
+        assert_eq!(written_in("eu vi um carro na rua ontem de manhã quando fui ao mercado", &all), Some("pt"));
+        assert_eq!(written_in("um so I think that we should go there tomorrow morning and see what they have", &all), Some("en"));
+        assert_eq!(written_in("um", &all), None);
+        assert_eq!(written_in("", &[]), None);
     }
 
     #[test]

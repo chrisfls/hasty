@@ -454,12 +454,11 @@ impl App {
     }
 }
 
-/// .gguf files in the models folder that are not catalog models.
+/// Speech models on disk that are not in the catalog.
 fn custom_models(catalog: &[catalog::Entry]) -> Vec<String> {
     crate::config::available_models()
         .into_iter()
         .filter(|m| !catalog.iter().any(|e| e.is_selected(m) || Path::new(m).file_name().is_some_and(|f| f.to_string_lossy() == e.file)))
-        .filter(|m| Path::new(m).is_absolute() || m.ends_with(".gguf"))
         .collect()
 }
 
