@@ -155,7 +155,7 @@ struct App {
     test_rx: Option<(Instant, Receiver<Result<String, String>>)>,
 
     // History
-    history: Vec<(String, String)>,
+    history: Vec<crate::history::Entry>,
     history_mtime: Option<SystemTime>,
     starred: HashSet<String>,
     expanded: HashSet<String>,

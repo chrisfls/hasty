@@ -7,7 +7,7 @@ license = "MIT"
 
 [dependencies]
 cpal = "0.17.3"
-arboard = { version = "3", default-features = false }
+arboard = { version = "3", default-features = false, features = ["image-data"] }
 serde = { version = "1", features = ["derive"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "display", "serde", "std"] }
 toml_edit = "0.23"
@@ -38,7 +38,7 @@ transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["vu
 # The tray icon, over the StatusNotifierItem D-Bus protocol: no GTK.
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 # Wayland clipboard too.
-arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
 # Already in the tree through cpal; used to quiet ALSA's stderr chatter.
 alsa-sys = "0.4"
 

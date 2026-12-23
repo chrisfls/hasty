@@ -125,6 +125,7 @@ pub fn run(mut cfg: Config, rx: Receiver<Msg>) {
             }
             Msg::Key(ev) => ev,
         };
+        crate::debug!("shortcut event: {ev:?}");
         match step(&cfg, &mut active, ev) {
             Step::Nothing => {}
             Step::Cancel => {
@@ -378,7 +379,9 @@ fn transcribe_and_paste(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>
     let pcm = mic.as_ref().map(|m| m.take()).unwrap_or_default();
     sync_mic(cfg, mic, false);
     stopped(cfg);
+    crate::debug!("take: {:.2}s, streamed: {}, post-process: {:?}", pcm.len() as f32 / engine::SAMPLE_RATE as f32, streamed.is_some(), a.action);
     let show = overlay_on(cfg);
+    let post = a.action == Action::PostProcess && cfg.post_process.enabled;
     let raw = match streamed {
         Some(t) => Ok(t),
         None => {
@@ -388,6 +391,7 @@ fn transcribe_and_paste(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>
             match engine.load(cfg) {
                 Err(e) => {
                     log!("{e}");
+                    history::push(&cfg.history, "", &pcm, post);
                     notice(cfg, "Failed to Load Model");
                     return;
                 }
@@ -407,6 +411,8 @@ fn transcribe_and_paste(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>
         Ok(t) => t,
         Err(e) => {
             log!("transcription failed: {e}");
+            // Kept without text, so it can be retried from the history.
+            history::push(&cfg.history, "", &pcm, post);
             notice(cfg, "Transcription Failed");
             return;
         }
@@ -419,7 +425,7 @@ fn transcribe_and_paste(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>
         return;
     }
     let mut unprocessed = false;
-    if a.action == Action::PostProcess && cfg.post_process.enabled {
+    if post {
         if show {
             overlay::set(State::PostProcessing);
         }
@@ -432,7 +438,7 @@ fn transcribe_and_paste(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>
         }
     }
     overlay::set(State::Hidden);
-    history::push(&cfg.history, &out, &pcm);
+    history::push(&cfg.history, &out, &pcm, post);
     let out = postprocess::hook(&out);
     match output::deliver(cfg, &out) {
         Err(e) if e == output::ELEVATED => notice(cfg, "Can't Paste into Admin Apps"),

@@ -93,11 +93,12 @@ fn restore(pb: &NSPasteboard, saved: &[Vec<(String, Vec<u8>)>]) {
     pb.writeObjects(&NSArray::from_retained_slice(&items));
 }
 
-/// Publishes `text`, calls `chord` to paste, and waits until the app read
+/// Publishes `text`, calls `chord` to paste (false when it could
+/// not), and waits until the app read
 /// it (or the timeout), then sends `submit` and restores the clipboard.
 /// Err before anything was published, so the caller can fall back to the
 /// plain paste. Needs the tray's event loop running on the main thread.
-pub fn paste(text: &str, keep: bool, chord: impl FnOnce(), submit: Option<Box<dyn Fn() + Send + Sync>>) -> Result<(), String> {
+pub fn paste(text: &str, keep: bool, chord: impl FnOnce() -> bool, submit: Option<Box<dyn Fn() + Send + Sync>>) -> Result<(), String> {
     let pb = NSPasteboard::generalPasteboard();
     let saved = snapshot(&pb);
     let tx = Arc::new(Mutex::new(Tx::new()));
@@ -116,7 +117,9 @@ pub fn paste(text: &str, keep: bool, chord: impl FnOnce(), submit: Option<Box<dy
         t.published_at = Instant::now();
         t.injected_at = Some(Instant::now());
     }
-    chord();
+    if !chord() {
+        tx.lock().unwrap().injection_failed = true;
+    }
     loop {
         // pasteboardChangedOwner: does not always come, so a copy made
         // meanwhile is also caught by the change count.

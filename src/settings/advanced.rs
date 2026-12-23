@@ -281,7 +281,7 @@ impl App {
                     ui,
                     "keep",
                     &mut h.keep_recordings,
-                    &[("never", "Never"), ("preserve_limit", &keep), ("3d", "After 3 days"), ("2w", "After 2 weeks"), ("3m", "After 3 months")],
+                    &[("never", "Don't save recordings"), ("forever", "Never"), ("preserve_limit", &keep), ("3d", "After 3 days"), ("2w", "After 2 weeks"), ("3m", "After 3 months")],
                 );
             });
         });

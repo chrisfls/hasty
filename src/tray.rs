@@ -226,13 +226,19 @@ pub fn run(cfg: Config, launch: Launch) {
         update::show_whats_new();
     }
     if cfg.app.update_checks {
-        std::thread::spawn(|| match update::check() {
-            Ok(Some(r)) => {
-                log!("hasty {} is out: {}", r.version, r.url);
-                overlay::notice("Update available");
+        std::thread::spawn(|| loop {
+            match update::check() {
+                Ok(Some(r)) => {
+                    log!("hasty {} is out: {}", r.version, r.url);
+                    overlay::notice("Update available");
+                }
+                Ok(None) => {}
+                Err(e) => log!("update check failed: {e}"),
             }
-            Ok(None) => {}
-            Err(e) => log!("update check failed: {e}"),
+            std::thread::sleep(Duration::from_secs(24 * 3600));
+            if !Config::load().is_ok_and(|c| c.app.update_checks) {
+                return;
+            }
         });
     }
     if let Some(c) = launch.command {
@@ -258,6 +264,11 @@ pub fn drain(app: &mut App, rx: &mpsc::Receiver<Main>) -> bool {
     true
 }
 
+/// The newest dictation with text, as Handy's menu copies it.
+fn last_transcript() -> Option<String> {
+    history::entries().into_iter().find(|e| e.file.is_none() && !e.text.is_empty()).map(|e| e.text)
+}
+
 /// Handles a menu click; true when it changed the config.
 fn on_menu(id: &str, tx: &Sender<Msg>) -> bool {
     let edit = |f: &dyn Fn(&mut Config)| -> bool {
@@ -278,7 +289,7 @@ fn on_menu(id: &str, tx: &Sender<Msg>) -> bool {
     match id {
         "settings" => util::launch_settings(),
         "copy_last" => {
-            if let Some((_, text)) = history::entries().into_iter().next() {
+            if let Some(text) = last_transcript() {
                 if let Ok(mut cb) = arboard::Clipboard::new() {
                     let _ = cb.set_text(text);
                 }
@@ -329,7 +340,7 @@ fn on_menu(id: &str, tx: &Sender<Msg>) -> bool {
 fn build_menu(cfg: &Config, busy: bool) -> (Vec<Item>, String) {
     let version = format!("hasty v{}", env!("CARGO_PKG_VERSION"));
     let version_i = action("version", &version, false);
-    let copy_i = action("copy_last", &t("Copy Last Transcript"), !history::entries().is_empty());
+    let copy_i = action("copy_last", &t("Copy Last Transcript"), last_transcript().is_some());
     let tail = |m: &mut Vec<Item>| {
         m.push(Item::Separator);
         m.push(action("settings", &t("Settings..."), true));

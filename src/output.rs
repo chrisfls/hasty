@@ -7,7 +7,6 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::config::Config;
-#[cfg(any(windows, target_os = "macos"))]
 use crate::log;
 
 #[cfg(windows)]
@@ -39,8 +38,17 @@ fn with_clipboard<T>(f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboar
     f(g.as_mut().unwrap()).map_err(|e| format!("clipboard: {e}"))
 }
 
-fn get_clipboard() -> Option<String> {
-    with_clipboard(|c| c.get_text()).ok().filter(|t| !t.is_empty())
+/// What the plain paste puts back on the clipboard.
+enum Saved {
+    Text(String),
+    Image(arboard::ImageData<'static>),
+}
+
+fn get_clipboard() -> Option<Saved> {
+    if let Some(t) = with_clipboard(|c| c.get_text()).ok().filter(|t| !t.is_empty()) {
+        return Some(Saved::Text(t));
+    }
+    with_clipboard(|c| c.get_image()).ok().map(Saved::Image)
 }
 
 fn put_clipboard(text: &str) -> Result<(), String> {
@@ -112,6 +120,7 @@ pub fn deliver(cfg: &Config, text: &str) -> Result<(), String> {
     let spaced = format!("{text} ");
     let text = if cfg.transcription.append_trailing_space { &spaced } else { text };
     let o = &cfg.output;
+    crate::debug!("pasting {} characters with {}", text.chars().count(), o.paste_method);
     wait_for_modifiers();
     if !matches!(o.paste_method.as_str(), "none" | "external_script") && target_is_elevated() {
         if o.clipboard == "copy" {
@@ -123,9 +132,12 @@ pub fn deliver(cfg: &Config, text: &str) -> Result<(), String> {
     let after = Duration::from_millis(o.paste_delay_after_ms);
     let keep_clipboard = o.clipboard != "copy";
     match o.paste_method.as_str() {
-        "direct" | "type" => type_text(text, &o.typing_tool)?,
-        "external_script" => run_script(&o.script, text)?,
-        "none" => {
+        method @ ("direct" | "type" | "external_script" | "none") => {
+            match method {
+                "none" => {}
+                "external_script" => run_script(&o.script, text)?,
+                _ => type_text(text, &o.typing_tool)?,
+            }
             if !keep_clipboard {
                 set_clipboard(text);
             }
@@ -140,13 +152,15 @@ pub fn deliver(cfg: &Config, text: &str) -> Result<(), String> {
                         let _ = submit_key(&key);
                     }) as Box<dyn Fn() + Send + Sync>
                 });
+                let mut pasted = Ok(());
                 let chord = || {
                     std::thread::sleep(before);
-                    let _ = paste_chord(m);
+                    pasted = paste_chord(m);
+                    pasted.is_ok()
                 };
                 match crate::paste_tx::paste(text, !keep_clipboard, chord, submit) {
                     // Auto-submit waits for the app's read, in paste_tx.
-                    Ok(()) => return Ok(()),
+                    Ok(()) => return pasted,
                     Err(e) => log!("reliable paste unavailable ({e}); using the plain paste"),
                 }
             }
@@ -165,7 +179,10 @@ pub fn deliver(cfg: &Config, text: &str) -> Result<(), String> {
                 // The target app reads the clipboard asynchronously; give it time.
                 std::thread::sleep(after);
                 match previous {
-                    Some(prev) => set_clipboard(&prev),
+                    Some(Saved::Text(prev)) => set_clipboard(&prev),
+                    Some(Saved::Image(prev)) => {
+                        let _ = with_clipboard(|c| c.set_image(prev));
+                    }
                     // Nothing was there: don't leave the transcript behind.
                     None => {
                         let _ = with_clipboard(|c| c.clear());
@@ -179,9 +196,13 @@ pub fn deliver(cfg: &Config, text: &str) -> Result<(), String> {
             r?;
         }
     }
-    if o.auto_submit {
+    // Nothing was put in the app with "none", so there is nothing to submit.
+    if o.auto_submit && o.paste_method != "none" {
         std::thread::sleep(before);
-        submit_key(&o.auto_submit_key)?;
+        // The text is in place, so this is no failed paste.
+        if let Err(e) = submit_key(&o.auto_submit_key) {
+            log!("auto-submit failed: {e}");
+        }
     }
     Ok(())
 }

@@ -19,7 +19,10 @@ impl App {
     pub(super) fn page_debug(&mut self, ui: &mut egui::Ui) {
         self.logs_card(ui);
         self.debug_card(ui);
-        self.diagnostic_card(ui);
+        // Windows only: the other systems register shortcuts, with no hook to check.
+        if cfg!(windows) {
+            self.diagnostic_card(ui);
+        }
         self.files_card(ui);
     }
 

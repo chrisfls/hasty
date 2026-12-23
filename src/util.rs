@@ -18,6 +18,16 @@ macro_rules! log {
     ($($t:tt)*) => { $crate::util::log_line(&format!($($t)*)) };
 }
 
+/// For --debug and log_level = "debug" only.
+#[macro_export]
+macro_rules! debug {
+    ($($t:tt)*) => {
+        if $crate::util::LOG_LEVEL.load(std::sync::atomic::Ordering::Relaxed) >= 2 {
+            $crate::util::log_line(&format!("debug: {}", format!($($t)*)))
+        }
+    };
+}
+
 /// 0 = errors only, 1 = info, 2 = debug. Set from app.log_level.
 pub static LOG_LEVEL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
 
@@ -46,7 +56,8 @@ pub fn log_path() -> PathBuf {
 }
 
 pub fn log_line(msg: &str) {
-    let is_error = ["fail", "error", "cannot", "unavailable"].iter().any(|w| msg.contains(w));
+    let lower = msg.to_lowercase();
+    let is_error = ["fail", "error", "cannot", "could not", "unavailable", "not found", "timed out"].iter().any(|w| lower.contains(w));
     if LOG_LEVEL.load(std::sync::atomic::Ordering::Relaxed) == 0 && !is_error {
         return;
     }

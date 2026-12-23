@@ -80,8 +80,11 @@ overlay_position = "top"   # top | bottom | none
 overlay_style = "live"     # live (shows the words as you speak) | minimal | none
 
 [history]
-limit = 5
-keep_recordings = "never"  # never | preserve_limit | 3d | 2w | 3m
+limit = 5                  # dictations to keep; applies to never and preserve_limit
+# Recordings, which `hasty history retry` needs. never: none are saved.
+# preserve_limit: with their entry, up to the limit. forever: all of them.
+# 3d, 2w, 3m: entries and recordings are deleted at that age.
+keep_recordings = "preserve_limit"
 
 [app]
 show_tray_icon = true      # when hidden, run hasty again to open the settings

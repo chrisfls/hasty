@@ -32,9 +32,9 @@ struct Shared {
 
 static PENDING: Mutex<Option<Arc<Shared>>> = Mutex::new(None);
 
-/// Publishes `text`, then calls `chord` to paste. Err before anything was
+/// Publishes `text`, then calls `chord` to paste (false when it could not). Err before anything was
 /// published, so the caller can fall back to the plain paste.
-pub fn paste(text: &str, keep: bool, chord: impl FnOnce(), submit: Option<Box<dyn Fn() + Send + Sync>>) -> Result<(), String> {
+pub fn paste(text: &str, keep: bool, chord: impl FnOnce() -> bool, submit: Option<Box<dyn Fn() + Send + Sync>>) -> Result<(), String> {
     let shared = Arc::new(Shared {
         tx: Mutex::new(Tx::new()),
         text: text.to_string(),
@@ -48,7 +48,9 @@ pub fn paste(text: &str, keep: bool, chord: impl FnOnce(), submit: Option<Box<dy
     std::thread::spawn(move || pump(s, ready_tx));
     ready_rx.recv().map_err(|_| "the paste thread died".to_string())??;
     shared.tx.lock().unwrap().injected_at = Some(Instant::now());
-    chord();
+    if !chord() {
+        shared.tx.lock().unwrap().injection_failed = true;
+    }
     Ok(())
 }
 
