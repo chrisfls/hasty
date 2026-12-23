@@ -149,7 +149,14 @@ pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
             crate::log!("audio stream error: {e}");
         }
     };
-    let cfg = config.config();
+    #[allow(unused_mut)]
+    let mut cfg = config.config();
+    // ALSA's own default is a few milliseconds on some devices, which overruns
+    // and loses words while the model loads. Dictation can wait 100 ms.
+    #[cfg(target_os = "linux")]
+    if let cpal::SupportedBufferSize::Range { min, max } = *config.buffer_size() {
+        cfg.buffer_size = cpal::BufferSize::Fixed((rate / 10).clamp(min, max.max(min)));
+    }
     let format = config.sample_format();
     // Average all channels into mono.
     macro_rules! build {
