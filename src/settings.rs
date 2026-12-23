@@ -55,7 +55,7 @@ const PAGES: [(Page, &str, &str, &str); 8] = [
     (Page::History, "🕘", "History", "history"),
     (Page::Debug, "🐛", "Debug", "debug"),
     (Page::About, "ℹ", "About", "about"),
-    (Page::Experimental, "⚗", "Experimental", "experimental"),
+    (Page::Experimental, "🔬", "Experimental", "experimental"),
 ];
 
 /// Older page keys, still accepted on the command line.
