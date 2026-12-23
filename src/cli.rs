@@ -692,10 +692,7 @@ fn config_cmd(a: &Args) -> Result<i32, String> {
                 if !a.flag("--yes") && !a.flag("-y") {
                     return Err("this replaces every setting with the default; add --yes".into());
                 }
-                let path = Config::path();
-                let backup = path.with_extension("toml.bak");
-                let _ = std::fs::copy(&path, &backup);
-                std::fs::write(&path, &*config::default_config()).map_err(|e| e.to_string())?;
+                let backup = Config::start_over()?;
                 println!("config reset; the old one is at {}", backup.display());
             }
             Some(key) => {
@@ -754,7 +751,7 @@ fn history_cmd(a: &Args) -> Result<i32, String> {
             } else {
                 for (i, e) in entries.iter().take(n).enumerate() {
                     let star = if starred.contains(&e.time) { "★" } else { " " };
-                    let text = if e.text.is_empty() { "(not transcribed; try `hasty history retry`)".into() } else { e.text.replace('\n', " ⏎ ") };
+                    let text = if e.pending { "(being transcribed)".into() } else if e.text.is_empty() { "(not transcribed; try `hasty history retry`)".into() } else { e.text.replace('\n', " ⏎ ") };
                     println!("{:>3} {star} {}  {text}", i + 1, e.time);
                 }
             }

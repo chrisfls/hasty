@@ -12,6 +12,7 @@ use super::icons;
 use super::ui::{self, tr, trf, Weight, ACCENT};
 use super::App;
 use crate::catalog::{self, Entry};
+use crate::config::{model_file, models_dir};
 
 const GRADES: [(&str, &str, Color32); 5] = [
     ("A", "Very few mistakes: your words usually come out as you said them", Color32::from_rgb(56, 168, 96)),
@@ -129,14 +130,14 @@ impl Model<'_> {
     fn deletable(&self) -> bool {
         match self {
             Model::Known(e) => e.installed() && !e.in_hf_cache_only(),
-            Model::Custom(path) => Path::new(path).is_absolute(),
+            Model::Custom(path) => model_file(path).parent() == Some(&models_dir()),
         }
     }
 
     fn size(&self) -> u64 {
         match self {
             Model::Known(e) => e.size,
-            Model::Custom(path) => std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+            Model::Custom(path) => std::fs::metadata(model_file(path)).map(|m| m.len()).unwrap_or(0),
         }
     }
 }
@@ -156,7 +157,8 @@ struct RowState<'a> {
 impl App {
     /// Collects finished downloads; switches to the ones marked "and use".
     pub(super) fn pump_downloads(&mut self, ctx: &egui::Context) {
-        if self.downloads.is_empty() {
+        // A preview drops every change when it ends, so they wait for that.
+        if self.downloads.is_empty() || self.welcome_previewing() {
             return;
         }
         let mut done = Vec::new();
@@ -404,13 +406,17 @@ impl App {
             Some(Act::Delete(entry, path)) => {
                 let r = match &entry {
                     Some(e) => catalog::delete(e),
-                    None => std::fs::remove_file(&path).map_err(|e| e.to_string()),
+                    None => std::fs::remove_file(model_file(&path)).map_err(|e| e.to_string()),
                 };
                 if let Err(e) = r {
                     self.error = trf("Cannot delete: {{error}}", &[("error", &e)]);
                 }
                 self.confirm_delete = None;
                 self.clear_catalog_caches();
+                // Handy's copy is still there, under another name.
+                if let Some(e) = entry.filter(|e| e.installed() && e.is_selected(&self.cfg.engine.model)) {
+                    self.cfg.engine.model = e.config_value();
+                }
             }
             None => {}
         }

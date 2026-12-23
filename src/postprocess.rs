@@ -5,7 +5,7 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::Mutex;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::config::{Config, Provider};
@@ -205,6 +205,26 @@ pub fn list_models(p: &Provider) -> Result<Vec<String>, String> {
     Ok(ids)
 }
 
+/// Reads `from` in the background. What comes back gives the text, once the
+/// program ended: something it left running may keep the pipe open, so the
+/// end of it is waited for only a moment.
+fn collect(mut from: impl Read + Send + 'static) -> impl FnOnce() -> String {
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let (its, (tx, ended)) = (said.clone(), mpsc::channel::<()>());
+    std::thread::spawn(move || {
+        let _ended = tx;
+        let mut part = [0; 8192];
+        while let Ok(n @ 1..) = from.read(&mut part) {
+            its.lock().unwrap().extend_from_slice(&part[..n]);
+        }
+    });
+    move || {
+        let _ = ended.recv_timeout(Duration::from_secs(1));
+        let v = said.lock().unwrap();
+        String::from_utf8_lossy(&v).into_owned()
+    }
+}
+
 fn exec(argv: &[String], stdin: &str, transcript: &str, timeout: u64) -> Result<String, String> {
     let argv: Vec<String> = argv.iter().map(|a| expand_env(a)).collect();
     let program = resolve(&argv[0]).ok_or_else(|| format!("'{}' not found in PATH", argv[0]))?;
@@ -222,18 +242,8 @@ fn exec(argv: &[String], stdin: &str, transcript: &str, timeout: u64) -> Result<
     std::thread::spawn(move || {
         let _ = sin.write_all(input.as_bytes());
     });
-    let mut sout = child.stdout.take().unwrap();
-    let reader = std::thread::spawn(move || {
-        let mut v = Vec::new();
-        let _ = sout.read_to_end(&mut v);
-        v
-    });
-    let mut serr = child.stderr.take().unwrap();
-    let err_reader = std::thread::spawn(move || {
-        let mut v = Vec::new();
-        let _ = serr.read_to_end(&mut v);
-        v
-    });
+    let out = collect(child.stdout.take().unwrap());
+    let err = collect(child.stderr.take().unwrap());
 
     let deadline = Instant::now() + Duration::from_secs(timeout.max(1));
     let status = loop {
@@ -250,12 +260,10 @@ fn exec(argv: &[String], stdin: &str, transcript: &str, timeout: u64) -> Result<
         }
         std::thread::sleep(Duration::from_millis(25));
     };
-    let out = String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned();
     if !status.success() {
-        let err = String::from_utf8_lossy(&err_reader.join().unwrap_or_default()).into_owned();
-        return Err(format!("exit {status}: {}", err.trim()));
+        return Err(format!("exit {status}: {}", err().trim()));
     }
-    Ok(out)
+    Ok(out())
 }
 
 /// Handy's transcription hook: `<data dir>/hooks/transcription` gets the

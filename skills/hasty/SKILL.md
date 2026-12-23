@@ -67,7 +67,7 @@ Keys worth knowing:
 | `transcription.spoken_languages`, `transcription.language_detection` | Limit auto-detect to your languages |
 | `transcription.chinese_script` | `as_transcribed`, `simplified`, `traditional_tw`, `traditional_hk` |
 | `feedback.overlay_style` | `live` shows the words while you speak (streaming models) |
-| `app.show_tray_icon`, `app.language`, `app.theme` | Tray icon, UI language (28, Arabic and Hebrew right to left), panel theme |
+| `app.show_tray_icon`, `app.language`, `app.theme` | Tray icon, UI language (29, Arabic and Hebrew right to left), panel theme |
 | `app.update_checks`, `app.show_whats_new`, `app.experimental` | Daily update check, release notes after an update, experimental settings |
 
 ## Models
@@ -109,8 +109,9 @@ hasty prompt set terse - < prompt.txt      # - reads the text from stdin
 hasty prompt use terse
 ```
 
-`${output}` in a prompt becomes the transcript; a prompt without it gets the
-transcript appended. Write API keys as `%ENV_VAR%` so the key stays out of the
+`${output}` in a prompt becomes the transcript. A prompt without it works only
+with `structured_output` or a command that reads `HASTY_TRANSCRIPT`; anything
+else never sees the transcript. Write API keys as `%ENV_VAR%` so the key stays out of the
 file.
 
 ## History, files, logs

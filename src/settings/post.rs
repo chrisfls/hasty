@@ -282,13 +282,19 @@ impl App {
                 ui.add_space(2.0);
             }
             // Name, kept unique and followed by the selection.
-            let mut name = p.name.clone();
+            let mut typed = self.name_draft.clone().unwrap_or_else(|| p.name.clone());
             ui::row(ui, "Name", "", |ui| {
-                ui::text_field(ui, &mut name, "");
+                let r = ui::text_field(ui, &mut typed, "");
+                if r.changed() {
+                    self.name_draft = Some(typed.clone());
+                }
+                if r.lost_focus() {
+                    self.name_draft = None;
+                }
             });
-            let name = name.trim().to_string();
-            if name != p.name {
-                if name.is_empty() || others.contains(&name) {
+            let name = typed.trim().to_string();
+            if name != p.name && !name.is_empty() {
+                if others.contains(&name) {
                     ui::note(ui, trf("\"{{word}}\" already exists", &[("word", &name)]));
                 } else {
                     if selected {
@@ -388,9 +394,7 @@ impl App {
             });
             if count > 1 {
                 ui::row(ui, "", "", |ui| {
-                    if ui::danger_button(ui, "Delete") {
-                        remove = true;
-                    }
+                    remove = ui::confirmed(ui, &mut self.confirm_delete, &format!("\u{0}provider {i}"), "Delete"); // no-tr
                 });
             }
         });
@@ -526,9 +530,8 @@ impl App {
                         cancel = true;
                     }
                     ui.with_layout(ui::trail(Align::Center), |ui| {
-                        if cur.is_some() && ui::danger_button(ui, "Delete Prompt") {
-                            delete = true;
-                        }
+                        let id = format!("\u{0}prompt {}", pp.selected_prompt); // no-tr
+                        delete = cur.is_some() && ui::confirmed(ui, &mut self.confirm_delete, &id, "Delete Prompt");
                     });
                 }
             });

@@ -226,8 +226,13 @@ pub fn set_bindings(cfg: &Config) {
 /// Registers the shortcuts the mode and state call for, on the main thread.
 /// The cancel key is taken only while recording.
 pub fn sync_registered(recording: bool) {
-    platform::sync_registered(recording);
     keys::sync(recording);
+    platform::sync_registered(recording);
+}
+
+/// Lets hasty's own keys through while it sends some.
+pub fn pass_keys() {
+    keys::pass_keys();
 }
 
 /// Holds the settings panel's capture: true releases every shortcut.

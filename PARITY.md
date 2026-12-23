@@ -105,7 +105,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | Recording retention | `history.keep_recordings` | ✅ | Handy's "Never" is `forever`; hasty adds `never`, which saves no recordings and shows in the panel only when `config.toml` has it |
 | Copy, delete, play, open folder | panel, `hasty history` | ✅ | The player has a bar to drag, as in Handy. A post-processed entry also shows what you said |
 | Star an entry so it is never pruned | panel, `hasty history star` | ✅ | |
-| Retry a transcription | panel, `hasty history retry` | ✅ | Also of a dictation that failed, came out empty or was cut short by a crash: the recording is saved before the engine gets it |
+| Retry a transcription | panel, `hasty history retry` | ✅ | Also of a dictation that failed, came out empty or was cut short by a crash or by quitting: the recording is saved as soon as it ends, before its text is known, unless `history.keep_recordings` is `never` |
 | Transcribe audio files | panel, `hasty transcribe`, `hasty -f` | ✅ | wav, mp3, flac, ogg, opus, m4a, and the sound of m4v, mov and mp4. The panel shows how far each is, and goes on after you close it |
 
 ## Advanced, debug and about
@@ -117,7 +117,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | Screen readers and keyboard use | panel | ✅ | Every control has a name for screen readers and shows its focus |
 | Open log and data folders | panel, `hasty log path`, `hasty config path` | ✅ | |
 | Live log viewer | panel, `hasty log -f` | ✅ | |
-| Keyboard diagnostic | panel, `hasty diagnose` | 🟡 | Windows only; Handy shows it on macOS only. On Linux and macOS hasty registers its shortcuts with the system, with no hook to check |
+| Keyboard diagnostic | panel, `hasty diagnose` | 🟡 | Windows only; Handy shows it on macOS only. On Linux and macOS the system reports most shortcuts to hasty, with no hook to check; only modifiers alone, one side only, `fn` and mouse buttons are watched for |
 | Experimental features toggle | `app.experimental` | ✅ | |
 | Onboarding, and its preview | `app.onboarded`, `hasty settings welcome` | ✅ | Suggests the system's languages and asks for the permissions the system withholds, as in Handy |
 | Portable mode | a `portable` file next to the executable | ✅ | Settings, history and models go in a `Data` folder beside it |
@@ -162,6 +162,7 @@ Behaviour that differs:
 - The dictation model and the translation model stay loaded side by side while `engine.unload_after` allows, so changing shortcut loads nothing.
 - API keys go to `curl` through its standard input, never its command line, which other programs can read.
 - On X11 the pill stays out of the window manager's hands, so that it never takes the focus from the program you dictate into.
+- Quitting during a dictation leaves its recording in the history, to be transcribed later, and pastes nothing.
 - Notices, such as "Failed to Paste Text", go away after a few seconds. Handy keeps some until you close them.
 
 Handy has no match for the translate shortcut, `hotkeys.transcribe_translate`, and its own model, `engine.translate_model`. hasty's own features stay out of Handy's pages: they have an Experimental page, in the sidebar while `app.experimental` is on.
@@ -170,8 +171,10 @@ The panel follows Handy's order of pages, groups and rows. It keeps these choice
 
 - The post-processing shortcut is with the other shortcuts, on the General page, as well as on Post Process.
 - Post Process is always in the sidebar, with a diagram of what will run and a place to try it. Handy shows it once post-processing is on.
-- Hardware Acceleration and Limit Auto to My Languages are in Advanced's Transcription group. Handy puts them under Experimental.
-- A choice of two or three is a row of buttons, not a list to open.
+- Hardware Acceleration, Unload Model and Limit Auto to My Languages are in Advanced's Transcription group, which starts with what runs the model. Handy puts the first and the last under Experimental, and Unload Model under App.
+- History has a button that clears it, all but the starred entries.
+- Auto Submit also offers Shift+Enter.
+- A choice of two or three short words is a row of buttons, not a list to open.
 - The Debug page can open `config.toml`, update the model list and reset every setting.
 
 Done is not tested everywhere: see the README for what has run on each system.

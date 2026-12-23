@@ -338,6 +338,15 @@ impl Config {
         std::fs::write(&path, doc.to_string()).map_err(|e| e.to_string())
     }
 
+    /// Writes the default file. Returns where the old one is.
+    pub fn start_over() -> Result<PathBuf, String> {
+        let path = Self::path();
+        let backup = path.with_extension("toml.bak");
+        let _ = std::fs::copy(&path, &backup);
+        std::fs::write(&path, &*default_config()).map_err(|e| e.to_string())?;
+        Ok(backup)
+    }
+
     /// Seconds of inactivity before the model unloads. None = never, 0 = right
     /// after each transcription.
     pub fn unload_after_secs(&self) -> Option<u64> {
@@ -373,29 +382,33 @@ impl Config {
     }
 
     pub fn model_path(&self) -> PathBuf {
-        let m = &self.engine.model;
-        let p = PathBuf::from(m);
-        if p.is_absolute() {
-            return p;
-        }
-        // "owner/repo/file.gguf" resolves in the Hugging Face cache, where
-        // Handy already downloaded it.
-        let parts: Vec<&str> = m.splitn(3, '/').collect();
-        if parts.len() == 3 {
-            let repo = hf_hub()
-                .join(format!("models--{}--{}", parts[0], parts[1]))
-                .join("snapshots");
-            if let Ok(rd) = std::fs::read_dir(&repo) {
-                for snap in rd.flatten() {
-                    let f = snap.path().join(parts[2]);
-                    if f.exists() {
-                        return f;
-                    }
+        model_file(&self.engine.model)
+    }
+}
+
+/// The file of a model named as in `engine.model`.
+pub fn model_file(m: &str) -> PathBuf {
+    let p = PathBuf::from(m);
+    if p.is_absolute() {
+        return p;
+    }
+    // "owner/repo/file.gguf" resolves in the Hugging Face cache, where
+    // Handy already downloaded it.
+    let parts: Vec<&str> = m.splitn(3, '/').collect();
+    if parts.len() == 3 {
+        let repo = hf_hub()
+            .join(format!("models--{}--{}", parts[0], parts[1]))
+            .join("snapshots");
+        if let Ok(rd) = std::fs::read_dir(&repo) {
+            for snap in rd.flatten() {
+                let f = snap.path().join(parts[2]);
+                if f.exists() {
+                    return f;
                 }
             }
         }
-        models_dir().join(m)
     }
+    models_dir().join(m)
 }
 
 pub fn home() -> PathBuf {

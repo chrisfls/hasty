@@ -95,21 +95,36 @@ pub fn sync(recording: bool) {
                 w.now.extend(w.cancel.map(|h| (h, Slot::Cancel)));
             }
         }
-        let set: HashSet<Hotkey> = w.now.iter().map(|n| n.0).collect();
-        if let Some(block) = &w.running {
-            *block.lock().unwrap() = set;
-        } else if wanted(w) {
-            start(w, set);
+        if w.running.is_none() && wanted(w) {
+            start(w);
         }
+        block(w);
     });
+}
+
+/// Keeps the shortcuts from other programs, except while hasty sends keys.
+pub fn pass_keys() {
+    with(|w| block(w));
+}
+
+fn block(w: &Watch) {
+    if let Some(block) = &w.running {
+        *block.lock().unwrap() = w.now.iter().map(|n| n.0).filter(|_| !crate::output::typing()).collect();
+    }
+}
+
+/// Whether it is watching, so that nothing else has to take its shortcuts.
+#[cfg(target_os = "linux")]
+pub fn running() -> bool {
+    with(|w| w.running.is_some())
 }
 
 fn wanted(w: &Watch) -> bool {
     MODE.load(Ordering::Relaxed) == HOOK && (!w.takes.is_empty() || w.cancel.is_some())
 }
 
-fn start(w: &mut Watch, set: HashSet<Hotkey>) {
-    let block: BlockingHotkeys = Arc::new(Mutex::new(set));
+fn start(w: &mut Watch) {
+    let block: BlockingHotkeys = Arc::new(Mutex::new(HashSet::new()));
     // On Linux keeping the keys from other programs needs /dev/uinput too.
     let listener = KeyboardListener::new_with_blocking(block.clone()).or_else(|e| {
         crate::debug!("hotkeys: other programs will see the shortcuts too: {e}");
@@ -141,7 +156,10 @@ fn watch(l: KeyboardListener) {
             }
             Err(handy_keys::Error::Timeout) => {}
             // It died; the next sync starts another.
-            Err(_) => return with(|w| w.running = None),
+            Err(_) => {
+                with(|w| w.running = None);
+                break;
+            }
         }
         let done = with(|w| {
             let done = !wanted(w);
@@ -151,8 +169,12 @@ fn watch(l: KeyboardListener) {
             done
         });
         if done {
-            return;
+            break;
         }
+    }
+    // Nobody will see what is still held go up.
+    for (_, slot) in down {
+        fire(slot, false);
     }
 }
 
@@ -205,22 +227,29 @@ pub struct Capture {
     listener: KeyboardListener,
     /// The modifiers held so far, with no other key.
     mods: Modifiers,
+    /// Whether to give only what the system can register.
+    plain: bool,
 }
 
 impl Capture {
-    pub fn new() -> Option<Capture> {
-        KeyboardListener::new().ok().map(|listener| Capture { listener, mods: Modifiers::empty() })
+    pub fn new(plain: bool) -> Option<Capture> {
+        KeyboardListener::new().ok().map(|listener| Capture { listener, mods: Modifiers::empty(), plain })
     }
 
     /// The shortcut, once it is complete.
     pub fn poll(&mut self) -> Option<String> {
         while let Some(e) = self.listener.try_recv() {
-            if let Some(h) = capture(&mut self.mods, &e) {
-                return Some(our_name(h));
+            if let Some(name) = capture(&mut self.mods, &e).map(our_name).filter(|n| !self.plain || super::parse(n).is_ok()) {
+                return Some(name);
             }
         }
         None
     }
+}
+
+/// `m` with the other side of each modifier too.
+fn either_side(m: Modifiers) -> Modifiers {
+    [Modifiers::CMD, Modifiers::CTRL, Modifiers::OPT, Modifiers::SHIFT].into_iter().filter(|b| m.intersects(*b)).fold(m, |m, b| m | b)
 }
 
 fn capture(held: &mut Modifiers, e: &Raw) -> Option<Hotkey> {
@@ -238,10 +267,14 @@ fn capture(held: &mut Modifiers, e: &Raw) -> Option<Hotkey> {
         (Some(_), true) => {
             *held = Modifiers::empty();
             let h = e.as_hotkey().ok()?;
-            // The window sees the ordinary ones itself, with either side's
-            // modifiers.
-            let plain = super::parse(&our_name(Hotkey { modifiers: Modifiers::empty(), ..h })).is_ok();
-            (!plain || h.modifiers.contains(Modifiers::FN)).then_some(h)
+            let key = our_name(Hotkey { modifiers: Modifiers::empty(), ..h });
+            if h.modifiers.contains(Modifiers::FN) || super::parse(&key).is_err() {
+                return Some(h);
+            }
+            // The window sees the ordinary ones itself, but not the Windows
+            // key, nor that a digit is the number pad's.
+            let unseen = key.starts_with("numpad") || (cfg!(not(target_os = "macos")) && h.modifiers.intersects(Modifiers::CMD));
+            unseen.then(|| Hotkey { modifiers: either_side(h.modifiers), ..h })
         }
         _ => None,
     }
@@ -284,6 +317,10 @@ mod tests {
         assert_eq!(seen(&[ev(ctrl, None, true), ev(ctrl, Some(Key::Space), true), ev(ctrl, Some(Key::Space), false), ev(NO, None, false)]), None);
         assert_eq!(seen(&[ev(NO, Some(Key::MouseLeft), true)]), None);
         assert_eq!(seen(&[ev(NO, Some(Key::MouseX1), true)]).as_deref(), Some("mousex1"));
+        assert_eq!(seen(&[ev(NO, Some(Key::Keypad7), true)]).as_deref(), Some("numpad7"));
+        assert_eq!(seen(&[ev(ctrl, Some(Key::Keypad7), true)]).as_deref(), Some("ctrl+numpad7"));
+        #[cfg(not(target_os = "macos"))]
+        assert!(super::super::parse(&seen(&[ev(Modifiers::CMD_LEFT, Some(Key::F9), true)]).unwrap()).is_ok_and(|c| c.mods == super::super::WIN));
     }
 
     #[test]

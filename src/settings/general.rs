@@ -281,9 +281,9 @@ impl App {
         let channels = *self.channels.entry(mic.clone()).or_insert_with(|| crate::audio::input_channels(&mic));
         let a = &mut self.cfg.audio;
         let f = &mut self.cfg.feedback;
-        let (mics, outs) = (&self.mics, &self.outputs);
+        let (mics, outs) = (&mut self.mics, &mut self.outputs);
         ui::card(ui, "Sound", |ui| {
-            ui::row(ui, "Microphone", "Select your preferred microphone device", |ui| device_combo(ui, "mic", &mut a.microphone, mics));
+            ui::row(ui, "Microphone", "Select your preferred microphone device", |ui| device_combo(ui, "mic", &mut a.microphone, mics, crate::audio::input_devices));
             if channels > 1 {
                 ui::row(ui, "Input Channel", "Select which input channel to record from. Use this if your audio interface has multiple inputs.", |ui| {
                     let label = |n: u16| if n == 0 { tr("Average all channels") } else { trf("Channel {{n}}", &[("n", &n.to_string())]) };
@@ -300,7 +300,7 @@ impl App {
             ui::toggle(ui, "Audio Feedback", "Play sound when recording starts and stops", &mut f.sounds);
             ui.add_enabled_ui(f.sounds, |ui| {
                 ui::row(ui, "Output Device", "Select your preferred audio output device for feedback sounds", |ui| {
-                    device_combo(ui, "out", &mut a.output_device, outs)
+                    device_combo(ui, "out", &mut a.output_device, outs, crate::audio::output_devices)
                 });
                 ui::row(ui, "Volume", "Adjust the volume of audio feedback sounds", |ui| {
                     if ui::icon_button(ui, icons::PLAY, tr("Play")).clicked() {
@@ -314,16 +314,21 @@ impl App {
 }
 
 /// A device drop-down whose first entry is the system default ("").
-pub(super) fn device_combo(ui: &mut egui::Ui, id: &str, value: &mut String, devices: &[String]) {
+/// Opening it looks again at what is connected, as in Handy.
+pub(super) fn device_combo(ui: &mut egui::Ui, id: &str, value: &mut String, devices: &mut Vec<String>, look: fn() -> Vec<String>) {
     let shown = if value.is_empty() { tr("Default") } else { value.clone() };
     let r = ui::combo(id).selected_text(&shown).width(CTRL_W).show_ui(ui, |ui| {
         ui.selectable_value(value, String::new(), tr("Default"));
-        for d in devices {
+        for d in devices.iter() {
             ui.selectable_value(value, d.clone(), d);
         }
-        if !value.is_empty() && !devices.contains(value) {
+        // Part of the name is enough for the runtime.
+        if !value.is_empty() && !devices.iter().any(|d| d.contains(value.as_str())) {
             ui.selectable_value(value, value.clone(), RichText::new(format!("{value} ({})", tr("not connected"))).color(ui::ink(ui, ACCENT)));
         }
     });
     ui::named(&r.response, &shown);
+    if r.response.clicked() {
+        *devices = look();
+    }
 }

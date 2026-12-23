@@ -210,6 +210,8 @@ pub fn run(cfg: Config, launch: Launch) {
     let (mtx, mrx) = mpsc::channel::<Main>();
     let _ = MAIN_TX.set(Mutex::new(mtx));
 
+    // Of a hasty that crashed; there is no other one now.
+    history::settle();
     let (tx, rx) = mpsc::channel::<Msg>();
     let (wcfg, back) = (cfg.clone(), tx.clone());
     let worker = std::thread::Builder::new().name("worker".into()).spawn(move || worker::run(wcfg, back, rx)).unwrap();
@@ -269,7 +271,7 @@ pub fn run(cfg: Config, launch: Launch) {
     overlay::shutdown();
     worker::stop(&stop_tx);
     let t = std::time::Instant::now();
-    while !worker.is_finished() && t.elapsed() < std::time::Duration::from_secs(3) {
+    while !worker.is_finished() && t.elapsed() < worker::LAST_PASTE + std::time::Duration::from_secs(1) {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
