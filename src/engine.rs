@@ -6,7 +6,7 @@ use std::sync::Once;
 use std::time::Instant;
 
 use transcribe_cpp::{
-    Backend, Feature, LangIdOptions, LangIdSession, Model, ModelOptions, RunOptions, Session, Stream, StreamOptions, Task,
+    Backend, CancelToken, Feature, LangIdOptions, LangIdSession, Model, ModelOptions, RunOptions, Session, Stream, StreamOptions, Task,
     VadSession,
 };
 
@@ -19,6 +19,12 @@ pub const SAMPLE_RATE: usize = 16_000;
 const MAX_CHUNK_SECS: usize = 28;
 /// earshot scores 16 ms frames.
 const EARSHOT_FRAME: usize = 256;
+
+/// Ends whatever the engine is running, from any thread; see worker::abort.
+pub fn cancel_token() -> &'static CancelToken {
+    static TOKEN: std::sync::OnceLock<CancelToken> = std::sync::OnceLock::new();
+    TOKEN.get_or_init(CancelToken::new)
+}
 
 static INIT: Once = Once::new();
 
@@ -133,7 +139,8 @@ impl Engine {
             info.streaming,
             info.languages.len()
         );
-        let session = model.session().map_err(|e| e.to_string())?;
+        let mut session = model.session().map_err(|e| e.to_string())?;
+        session.set_cancel_token(cancel_token());
         self.session = Some(session);
         self.info = Some(info);
         Ok(())
@@ -206,7 +213,9 @@ impl Engine {
             init_backends();
             let model = Model::load_with(&path, &ModelOptions { backend: Backend::Cpu, ..Default::default() })
                 .map_err(|e| IdentifyError::Failed(format!("cannot load the detector: {e}")))?;
-            self.langid = Some(model.langid_session().map_err(|e| IdentifyError::Failed(e.to_string()))?);
+            let mut session = model.langid_session().map_err(|e| IdentifyError::Failed(e.to_string()))?;
+            session.set_cancel_token(cancel_token());
+            self.langid = Some(session);
         }
         let mut opts = LangIdOptions::default();
         opts.allowed = Some(allowed.to_vec());

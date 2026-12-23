@@ -88,8 +88,11 @@ fn check(id: String, label: &str, enabled: bool, checked: bool) -> Item {
 }
 
 /// The icon as 32x32 RGBA: a pink disc with a white microphone.
-pub fn icon_rgba() -> (Vec<u8>, u32) {
-    // A pink disc with a white microphone, drawn at 32x32.
+pub fn icon_rgba(busy: bool) -> (Vec<u8>, u32) {
+    // A pink disc with a white microphone, drawn at 32x32. During a take the
+    // colours swap, so the tray shows it with the overlay off too.
+    let (pink, white) = ([0xe0, 0x62, 0x9e], [255, 255, 255]);
+    let (disc, mark) = if busy { (white, pink) } else { (pink, white) };
     let n = 32usize;
     let mut px = vec![0u8; n * n * 4];
     for y in 0..n {
@@ -100,7 +103,7 @@ pub fn icon_rgba() -> (Vec<u8>, u32) {
             let mic = (fx.abs() <= 4.0 && (-10.0..=3.0).contains(&fy) && (fy > -6.0 || fx * fx + (fy + 6.0).powi(2) <= 16.0))
                 || (fx.abs() <= 1.2 && (3.0..=9.0).contains(&fy))
                 || (fx.abs() <= 5.0 && (8.0..=9.5).contains(&fy));
-            let c: [u8; 3] = if mic { [255, 255, 255] } else { [0xe0, 0x62, 0x9e] };
+            let c: [u8; 3] = if mic { mark } else { disc };
             let i = (y * n + x) * 4;
             px[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], (a * 255.0) as u8]);
         }
@@ -128,10 +131,13 @@ impl App {
             self.tray = None;
             return;
         }
-        let (items, tip) = build_menu(&self.cfg, BUSY.load(Ordering::Relaxed));
-        match &mut self.tray {
-            Some(t) => t.set(&items, &tip),
-            None => self.tray = platform::Tray::new(&items, &tip),
+        let busy = BUSY.load(Ordering::Relaxed);
+        let (items, tip) = build_menu(&self.cfg, busy);
+        if self.tray.is_none() {
+            self.tray = platform::Tray::new(&items, &tip);
+        }
+        if let Some(t) = &mut self.tray {
+            t.set(&items, &tip, busy);
         }
     }
 
@@ -176,9 +182,7 @@ pub fn run(cfg: Config, launch: Launch) {
     if launch.debug {
         util::force_debug();
     }
-    if let Err(e) = hotkey::set_bindings(&cfg.hotkeys) {
-        log!("hotkeys: {e}");
-    }
+    hotkey::set_bindings(&cfg);
     overlay::set_position(cfg.feedback.overlay_position == "bottom");
     overlay::create();
 
@@ -408,9 +412,7 @@ fn watch_config(tx: Sender<Msg>) {
             match Config::load() {
                 Ok(c) => {
                     util::set_log_level(&c.app.log_level);
-                    if let Err(e) = hotkey::set_bindings(&c.hotkeys) {
-                        log!("hotkeys: {e}");
-                    }
+                    hotkey::set_bindings(&c);
                     log!("config reloaded");
                     if tx.send(Msg::Reload(c)).is_err() {
                         return;

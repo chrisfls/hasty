@@ -24,6 +24,8 @@ pub struct Mic {
     _stream: cpal::Stream,
     buf: Arc<Mutex<Vec<f32>>>,
     armed: Arc<AtomicBool>,
+    /// The stream died, such as when the device was unplugged.
+    failed: Arc<AtomicBool>,
     rate: u32,
     pub device: String,
     pub channel: u16,
@@ -137,7 +139,15 @@ pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
             LEVEL.store(rms.to_bits(), Ordering::Relaxed);
         }
     };
-    let err = |e| crate::log!("audio stream error: {e}");
+    let failed = Arc::new(AtomicBool::new(false));
+    let dead = failed.clone();
+    let err = move |e| {
+        crate::log!("audio stream error: {e}");
+        // An overrun loses a few samples; the stream goes on.
+        if !matches!(e, cpal::StreamError::BufferUnderrun) {
+            dead.store(true, Ordering::Relaxed);
+        }
+    };
     let cfg: cpal::StreamConfig = config.clone().into();
     // Average all channels into mono.
     let stream = match config.sample_format() {
@@ -160,7 +170,7 @@ pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
     .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
     let name = name_of(&device).unwrap_or_default();
-    Ok(Mic { _stream: stream, buf, armed, rate, device: device_name.to_string(), channel, name, headset: Mutex::new(None) })
+    Ok(Mic { _stream: stream, buf, armed, failed, rate, device: device_name.to_string(), channel, name, headset: Mutex::new(None) })
 }
 
 fn mix<T: Copy>(frame: &[T], only: Option<usize>, f: impl Fn(T) -> f32) -> f32 {
@@ -171,6 +181,10 @@ fn mix<T: Copy>(frame: &[T], only: Option<usize>, f: impl Fn(T) -> f32) -> f32 {
 }
 
 impl Mic {
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+
     pub fn arm(&self) {
         self.buf.lock().unwrap().clear();
         self.armed.store(true, Ordering::Relaxed);

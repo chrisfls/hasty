@@ -75,7 +75,10 @@ pub fn dispatch(c: Command) {
     match c {
         Command::ToggleTranscription => send(Msg::Key(KeyEvent::Toggle(Action::Transcribe, Instant::now()))),
         Command::TogglePostProcess => send(Msg::Key(KeyEvent::Toggle(Action::PostProcess, Instant::now()))),
-        Command::Cancel => send(Msg::Key(KeyEvent::Cancel)),
+        Command::Cancel => {
+            crate::worker::abort();
+            send(Msg::Key(KeyEvent::Cancel))
+        }
         Command::Settings => crate::util::launch_settings(),
         Command::Quit => crate::tray::quit(),
         Command::PanelClosed => crate::tray::panel_closed(),

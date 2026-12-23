@@ -172,6 +172,10 @@ fn exec(argv: &[String], stdin: &str, transcript: &str, timeout: u64) -> Result<
         if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
             break s;
         }
+        if crate::worker::aborted() {
+            let _ = child.kill();
+            return Err("cancelled".into());
+        }
         if Instant::now() > deadline {
             let _ = child.kill();
             return Err(format!("timed out after {timeout}s"));

@@ -10,7 +10,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
-use crate::config::Hotkeys;
+use crate::config::Config;
 
 #[cfg(windows)]
 mod win;
@@ -65,8 +65,8 @@ pub(crate) const NONE: u8 = 2;
 pub(crate) static MODE: AtomicU8 = AtomicU8::new(HOOK);
 
 pub(crate) static TX: OnceLock<Mutex<Sender<KeyEvent>>> = OnceLock::new();
-/// The worker sets this while a recording runs; only then is the cancel key
-/// taken from other apps.
+/// The worker sets this from the start of a take until its text is pasted;
+/// only then is the cancel key taken from other apps.
 pub static RECORDING: AtomicBool = AtomicBool::new(false);
 /// Which action's key is physically held, so its key-up is swallowed too.
 pub(crate) static HELD: Mutex<Option<(u32, Action)>> = Mutex::new(None);
@@ -77,8 +77,8 @@ fn parse(s: &str) -> Result<Combo, String> {
         match part {
             "ctrl" | "control" => c.mods |= CTRL,
             "shift" => c.mods |= SHIFT,
-            "alt" => c.mods |= ALT,
-            "win" | "super" | "meta" => c.mods |= WIN,
+            "alt" | "option" | "opt" => c.mods |= ALT,
+            "win" | "windows" | "super" | "meta" | "cmd" | "command" => c.mods |= WIN,
             k => c.vk = vk_of(k).ok_or_else(|| format!("unknown key '{k}' in '{s}'"))?,
         }
     }
@@ -104,6 +104,32 @@ pub(crate) fn vk_of(k: &str) -> Option<u32> {
         "pause" => 0x13,
         "capslock" => 0x14,
         "scrolllock" => 0x91,
+        "numlock" => 0x90,
+        "printscreen" => 0x2C,
+        "left" | "arrowleft" => 0x25,
+        "up" | "arrowup" => 0x26,
+        "right" | "arrowright" => 0x27,
+        "down" | "arrowdown" => 0x28,
+        // The US layout's punctuation keys, by symbol or by name.
+        ";" | "semicolon" => 0xBA,
+        "=" | "equal" | "equals" | "plus" => 0xBB,
+        "," | "comma" => 0xBC,
+        "-" | "minus" => 0xBD,
+        "." | "period" => 0xBE,
+        "/" | "slash" => 0xBF,
+        "`" | "backquote" | "backtick" | "grave" => 0xC0,
+        "[" | "bracketleft" | "openbracket" => 0xDB,
+        "\\" | "backslash" => 0xDC,
+        "]" | "bracketright" | "closebracket" => 0xDD,
+        "'" | "quote" => 0xDE,
+        "numpadmultiply" => 0x6A,
+        "numpadadd" => 0x6B,
+        "numpadsubtract" => 0x6D,
+        "numpaddecimal" => 0x6E,
+        "numpaddivide" => 0x6F,
+        k if k.strip_prefix("numpad").is_some_and(|d| d.len() == 1 && d.as_bytes()[0].is_ascii_digit()) => {
+            0x60 + (k.as_bytes()[6] - b'0') as u32
+        }
         k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => k.to_ascii_uppercase().as_bytes()[0] as u32,
         k if k.starts_with('f') => {
             let n: u32 = k[1..].parse().ok()?;
@@ -116,23 +142,37 @@ pub(crate) fn vk_of(k: &str) -> Option<u32> {
     })
 }
 
-pub fn set_bindings(h: &Hotkeys) -> Result<(), String> {
+/// Applies the shortcuts. One that does not parse is left out, and the
+/// others keep working. The post-processing one is taken from other apps
+/// only while post-processing is on.
+pub fn set_bindings(cfg: &Config) {
+    let h = &cfg.hotkeys;
     let mode = match h.implementation.as_str() {
         "register_hotkey" => REGISTER,
         "none" => NONE,
         _ => HOOK,
     };
     MODE.store(mode, Ordering::Relaxed);
-    let b = Bindings {
-        transcribe: parse(&h.transcribe)?,
-        post: parse(&h.transcribe_post_process)?,
-        cancel: parse(&h.cancel)?,
+    let combo = |s: &str| {
+        if s.trim().is_empty() {
+            return Combo::default();
+        }
+        parse(s).unwrap_or_else(|e| {
+            crate::log!("hotkeys: {e}");
+            Combo::default()
+        })
     };
-    *BINDINGS.write().unwrap() = b;
-    Ok(())
+    *BINDINGS.write().unwrap() = Bindings {
+        transcribe: combo(&h.transcribe),
+        post: if cfg.post_process.enabled { combo(&h.transcribe_post_process) } else { Combo::default() },
+        cancel: combo(&h.cancel),
+    };
 }
 
 pub(crate) fn send(e: KeyEvent) {
+    if matches!(e, KeyEvent::Cancel) {
+        crate::worker::abort();
+    }
     if let Some(tx) = TX.get() {
         let _ = tx.lock().unwrap().send(e);
     }
@@ -141,4 +181,42 @@ pub(crate) fn send(e: KeyEvent) {
 /// Turns a combo typed in the settings panel into the config spelling.
 pub fn normalize(s: &str) -> Result<String, String> {
     parse(s).map(|_| s.to_lowercase().replace(' ', ""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn combo(s: &str) -> (u8, u32) {
+        parse(s).map(|c| (c.mods, c.vk)).unwrap()
+    }
+
+    #[test]
+    fn handys_key_names() {
+        assert_eq!(combo("option+space"), (ALT, 0x20));
+        assert_eq!(combo("Command + Shift + ,"), (WIN | SHIFT, 0xBC));
+        assert_eq!(combo("ctrl+numpad7"), (CTRL, 0x67));
+        assert_eq!(combo("ctrl+left"), (CTRL, 0x25));
+        assert_eq!(combo("f24"), (0, 0x87));
+        assert!(parse("ctrl").is_err());
+        assert!(parse("numpad").is_err());
+        assert!(parse("ctrl+banana").is_err());
+    }
+
+    #[test]
+    fn a_bad_shortcut_leaves_the_others() {
+        let mut c = Config::default();
+        c.hotkeys.transcribe = "f22".into();
+        c.hotkeys.transcribe_post_process = "banana".into();
+        c.post_process.enabled = true;
+        set_bindings(&c);
+        assert_eq!(BINDINGS.read().unwrap().transcribe.vk, 0x85);
+        assert_eq!(BINDINGS.read().unwrap().post.vk, 0);
+        c.hotkeys.transcribe_post_process = "f23".into();
+        set_bindings(&c);
+        assert_eq!(BINDINGS.read().unwrap().post.vk, 0x86);
+        c.post_process.enabled = false;
+        set_bindings(&c);
+        assert_eq!(BINDINGS.read().unwrap().post.vk, 0);
+    }
 }

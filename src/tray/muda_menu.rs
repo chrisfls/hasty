@@ -43,7 +43,7 @@ impl Tray {
     pub fn new(items: &[Item], tip: &str) -> Option<Tray> {
         static HANDLER: Once = Once::new();
         HANDLER.call_once(|| MenuEvent::set_event_handler(Some(|e: MenuEvent| post(Main::Menu(e.id.0)))));
-        let (px, n) = icon_rgba();
+        let (px, n) = icon_rgba(false);
         TrayIconBuilder::new()
             .with_icon(Icon::from_rgba(px, n, n).unwrap())
             .with_tooltip(tip)
@@ -54,7 +54,9 @@ impl Tray {
             .map(Tray)
     }
 
-    pub fn set(&mut self, items: &[Item], tip: &str) {
+    pub fn set(&mut self, items: &[Item], tip: &str, busy: bool) {
+        let (px, n) = icon_rgba(busy);
+        let _ = self.0.set_icon(Icon::from_rgba(px, n, n).ok());
         self.0.set_menu(Some(Box::new(menu(items))));
         let _ = self.0.set_tooltip(Some(tip));
     }

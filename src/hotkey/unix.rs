@@ -93,6 +93,29 @@ fn hotkey_of(c: Combo) -> Option<HotKey> {
         0x13 => "Pause".into(),
         0x14 => "CapsLock".into(),
         0x91 => "ScrollLock".into(),
+        0x90 => "NumLock".into(),
+        0x2C => "PrintScreen".into(),
+        0x25 => "ArrowLeft".into(),
+        0x26 => "ArrowUp".into(),
+        0x27 => "ArrowRight".into(),
+        0x28 => "ArrowDown".into(),
+        0xBA => "Semicolon".into(),
+        0xBB => "Equal".into(),
+        0xBC => "Comma".into(),
+        0xBD => "Minus".into(),
+        0xBE => "Period".into(),
+        0xBF => "Slash".into(),
+        0xC0 => "Backquote".into(),
+        0xDB => "BracketLeft".into(),
+        0xDC => "Backslash".into(),
+        0xDD => "BracketRight".into(),
+        0xDE => "Quote".into(),
+        0x6A => "NumpadMultiply".into(),
+        0x6B => "NumpadAdd".into(),
+        0x6D => "NumpadSubtract".into(),
+        0x6E => "NumpadDecimal".into(),
+        0x6F => "NumpadDivide".into(),
+        v @ 0x60..=0x69 => format!("Numpad{}", v - 0x60),
         v @ 0x30..=0x39 => format!("Digit{}", v - 0x30),
         v @ 0x41..=0x5A => format!("Key{}", v as u8 as char),
         v @ 0x70..=0x87 => format!("F{}", v - 0x6F),
@@ -126,6 +149,7 @@ pub fn sync_registered(recording: bool) {
                 wanted.push((b.cancel, Slot::Cancel));
             }
             for (c, slot) in wanted {
+                // An empty or disabled shortcut has no key.
                 let Some(hk) = hotkey_of(c) else { continue };
                 match mgr.register(hk) {
                     Ok(()) => {
