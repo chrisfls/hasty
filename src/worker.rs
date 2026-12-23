@@ -9,7 +9,7 @@ use crate::config::Config;
 use crate::engine::{self, Engine};
 use crate::hotkey::{Action, KeyEvent, RECORDING};
 use crate::overlay::{self, State};
-use crate::{history, log, mute, output, postprocess, sound, text};
+use crate::{history, log, mute, output, postprocess, sound};
 
 /// Set when hasty quits: the worker drops the model and the microphone and
 /// returns. Metal asserts at exit while a model is still loaded.
@@ -172,7 +172,7 @@ fn record_live(cfg: &mut Config, engine: &mut Engine, mic: &Option<Mic>, rx: &Re
     let live_text = overlay_on(cfg) && cfg.feedback.overlay_style == "live";
     let mut pending: Option<Config> = None;
     let current = cfg.clone();
-    let r = engine.with_stream(&current, |stream, language| {
+    let r = engine.with_stream(&current, |stream, language, info| {
         let mut pos = 0;
         let mut ok = true;
         let mut feed = |last: bool, ok: &mut bool| {
@@ -225,7 +225,8 @@ fn record_live(cfg: &mut Config, engine: &mut Engine, mic: &Option<Mic>, rx: &Re
                 ok = false;
             }
         }
-        Some(ok.then(|| engine::finish_text(&current, &stream.text().display(), language)))
+        // Nothing heard live: the whole take gets a second try, as in Handy.
+        Some(ok.then(|| engine::finish_text(&current, &stream.text().display(), language, info)).filter(|t| !t.is_empty()))
     });
     if let Some(c) = pending {
         reload(cfg, c, engine);
@@ -370,7 +371,7 @@ fn finish(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>, a: Active, s
         }
     };
     let mut out = match raw {
-        Ok(t) => text::clean(&t, cfg),
+        Ok(t) => t,
         Err(e) => {
             log!("transcription failed: {e}");
             notice(cfg, "Transcription Failed");

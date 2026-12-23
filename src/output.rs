@@ -109,6 +109,8 @@ pub fn deliver(cfg: &Config, text: &str) -> Result<(), String> {
     if text.is_empty() {
         return Ok(());
     }
+    let spaced = format!("{text} ");
+    let text = if cfg.transcription.append_trailing_space { &spaced } else { text };
     let o = &cfg.output;
     wait_for_modifiers();
     if !matches!(o.paste_method.as_str(), "none" | "external_script") && target_is_elevated() {

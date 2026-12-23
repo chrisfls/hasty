@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use crate::config::{self, Config, Prompt, Provider};
-use crate::{audio, catalog, decode, engine, history, ipc, postprocess, text, update, util};
+use crate::{audio, catalog, decode, engine, history, ipc, postprocess, update, util};
 
 pub const SKILL: &str = include_str!("../skills/hasty/SKILL.md");
 
@@ -298,7 +298,7 @@ fn transcribe(a: &Args, file: &Path, handy_format: bool) -> Result<i32, String> 
         out = eng.run(&cfg, &pcm)?;
         times.push(t.elapsed().as_millis() as u64);
     }
-    let text = text::clean(&out.text, &cfg);
+    let text = std::mem::take(&mut out.text);
     let post = if a.flag("--post") { Some(postprocess::run(&cfg, &text)?) } else { None };
     let best = times.iter().copied().min().unwrap_or(0);
     let rtf = if best > 0 { audio_secs / (best as f64 / 1000.0) } else { 0.0 };
