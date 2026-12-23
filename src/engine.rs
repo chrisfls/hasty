@@ -284,8 +284,10 @@ impl Engine {
         self.load(cfg)?;
         let info = self.info.clone().unwrap_or_default();
         let max = if chunks(cfg, &info) { MAX_CHUNK_SECS * SAMPLE_RATE } else { usize::MAX };
+        // Only a long-form model takes speech of any length in one run.
+        let most = if info.long_form { max } else { MAX_CHUNK_SECS * SAMPLE_RATE };
         let pieces: Vec<Vec<f32>> = match &regions {
-            Some(r) => group(pcm, r, max),
+            Some(r) => group(pcm, r, most),
             None => vec![pcm.to_vec()],
         };
         if take.decision.is_none() {

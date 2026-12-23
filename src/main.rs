@@ -80,17 +80,14 @@ fn main() {
         return;
     }
     Config::make_dir();
-    let (mut cfg, wrong) = Config::load_what_reads();
+    let (cfg, wrong) = Config::load_what_reads();
     if let Some(e) = wrong {
         log!("config error: {e}; using what reads of it");
     }
-    if let Some(m) = catalog::instead_of_missing(&cfg) {
-        log!("{} is gone; using {m}", cfg.engine.model);
-        let old = cfg.clone();
-        cfg.engine.model = m;
-        if let Err(e) = cfg.save_over(&old) {
-            log!("cannot save config: {e}");
-        }
+    let chosen = cfg.engine.model.clone();
+    let cfg = cfg.with_a_model();
+    if cfg.engine.model != chosen {
+        log!("{chosen} is gone; using {}", cfg.engine.model);
     }
     util::renew_autostart();
     log!("hasty {} starting", env!("CARGO_PKG_VERSION"));

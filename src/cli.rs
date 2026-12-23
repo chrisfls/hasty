@@ -301,7 +301,7 @@ fn install_update(force: bool) -> Result<(), String> {
 type Prepared = (Config, String, Vec<f32>);
 
 fn prepare(a: &Args, file: &Path, benchmark: bool) -> Result<Prepared, String> {
-    let mut cfg = Config::load_what_reads().0;
+    let mut cfg = Config::load_what_reads().0.with_a_model();
     if benchmark {
         // The whole file, so that runs compare with each other and with Handy.
         cfg.transcription.vad = false;
@@ -788,7 +788,7 @@ fn history_cmd(a: &Args) -> Result<i32, String> {
                 _ => pick(index(2)?)?,
             };
             let show = a.flag("--progress");
-            let (text, raw) = history::retry(&Config::load()?, e, &mut |percent| {
+            let (text, raw) = history::retry(&Config::load()?.with_a_model(), e, &mut |percent| {
                 if show {
                     let _ = writeln!(std::io::stderr(), "{}{percent}", history::PROGRESS);
                 }
@@ -1060,7 +1060,7 @@ fn skill_cmd(a: &Args) -> Result<i32, String> {
 }
 
 fn status(as_json: bool) -> Result<(), String> {
-    let cfg = Config::load()?;
+    let cfg = Config::load()?.with_a_model();
     let model = catalog::selected(&cfg.engine.model);
     let model_name = model.as_ref().map(|e| e.name.clone()).unwrap_or_else(|| cfg.engine.model.clone());
     let installed = cfg.model_path().exists();

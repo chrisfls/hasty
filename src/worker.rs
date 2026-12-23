@@ -175,7 +175,13 @@ impl Bounce {
     }
 
     /// The release that has proven real by `now`.
-    fn due(&mut self, now: Instant) -> Option<KeyEvent> {
+    /// `next` is the event that already waits behind it.
+    fn due(&mut self, now: Instant, next: Option<&Msg>) -> Option<KeyEvent> {
+        if let (Some(Msg::Key(KeyEvent::Down(_, at))), Some(t)) = (next, self.release) {
+            if at.saturating_duration_since(t) < BOUNCE {
+                return None;
+            }
+        }
         self.release.take_if(|t| now.saturating_duration_since(*t) >= BOUNCE).map(KeyEvent::Up)
     }
 
@@ -220,6 +226,8 @@ pub fn run(mut cfg: Config, tx: Sender<Msg>, rx: Receiver<Msg>) {
     let _ = sync_mic(&cfg, &mut mic, false);
     let mut last_take = Instant::now();
     let mut n = 0;
+    // Read ahead: opening the microphone can take longer than a bounce.
+    let mut next: Option<Msg> = None;
     loop {
         if stopping() {
             // The take goes to the history, to be transcribed another time.
@@ -244,7 +252,9 @@ pub fn run(mut cfg: Config, tx: Sender<Msg>, rx: Receiver<Msg>) {
         if let Some(w) = bounce.wait(Instant::now()) {
             wait = wait.min(w);
         }
-        let ev = match rx.recv_timeout(wait) {
+        let got = next.take().map_or_else(|| rx.recv_timeout(wait), Ok);
+        next = rx.try_recv().ok();
+        let ev = match got {
             Ok(Msg::Key(ev)) => bounce.filter(ev),
             Ok(Msg::Reload(c)) => {
                 overlay::set_position(c.feedback.overlay_position == "bottom");
@@ -277,7 +287,7 @@ pub fn run(mut cfg: Config, tx: Sender<Msg>, rx: Receiver<Msg>) {
         }
         // An unplugged microphone ends the take; what it heard is transcribed.
         let unplugged = rec.is_some() && mic.as_ref().is_some_and(Mic::failed);
-        let Some(ev) = ev.or_else(|| bounce.due(Instant::now())).or(unplugged.then_some(KeyEvent::Unplugged)) else { continue };
+        let Some(ev) = ev.or_else(|| bounce.due(Instant::now(), next.as_ref())).or(unplugged.then_some(KeyEvent::Unplugged)) else { continue };
         crate::debug!("shortcut event: {ev:?}");
         match step(&cfg, &mut active, ev) {
             Step::Nothing => {}
@@ -311,9 +321,9 @@ pub fn run(mut cfg: Config, tx: Sender<Msg>, rx: Receiver<Msg>) {
                     LIVE.store(false, Ordering::SeqCst);
                     HELD_MODIFIERS.store(false, Ordering::SeqCst);
                     show(&r.cfg, State::Transcribing);
-                    let _ = sync_mic(&cfg, &mut mic, false);
                     let c = r.cfg.clone();
                     end(r);
+                    let _ = sync_mic(&cfg, &mut mic, false);
                     stopped(&c);
                     if unplugged {
                         notice(&c, "No Microphone Found");
@@ -502,10 +512,17 @@ fn transcriber(mut cfg: Config, work: Receiver<Work>, back: Sender<Msg>) {
                 }
                 cfg = *c;
             }
-            Ok(Work::Unload) => engines.clear(),
+            Ok(Work::Unload) => {
+                crate::remote::trust_gpu();
+                engines.clear();
+            }
             Err(RecvTimeoutError::Timeout) => {
                 if let Some(idle) = cfg.unload_after_secs() {
+                    let had = engines.len();
                     engines.retain(|e| e.last_used.elapsed().as_secs() < idle);
+                    if engines.len() < had {
+                        crate::remote::trust_gpu();
+                    }
                 }
             }
             Err(RecvTimeoutError::Disconnected) => return,
@@ -682,13 +699,19 @@ mod tests {
         assert!(b.filter(down(0)).is_some());
         assert!(b.filter(KeyEvent::Up(at(t, 5))).is_none());
         assert!(b.filter(down(8)).is_none(), "the switch bounced on the way down");
-        assert!(b.due(at(t, 500)).is_none(), "still held");
+        assert!(b.due(at(t, 500), None).is_none(), "still held");
         assert!(b.filter(KeyEvent::Up(at(t, 900))).is_none());
         assert!(b.filter(down(910)).is_none(), "and on the way up");
         assert!(b.filter(KeyEvent::Up(at(t, 915))).is_none());
-        assert!(b.due(at(t, 930)).is_none());
-        assert!(matches!(b.due(at(t, 945)), Some(KeyEvent::Up(u)) if u == at(t, 915)));
+        assert!(b.due(at(t, 930), None).is_none());
+        assert!(matches!(b.due(at(t, 945), None), Some(KeyEvent::Up(u)) if u == at(t, 915)));
         assert!(b.filter(down(1100)).is_some(), "a real press");
+        // The bounce is read late, after a slow microphone opened.
+        assert!(b.filter(KeyEvent::Up(at(t, 1105))).is_none());
+        assert!(b.due(at(t, 1400), Some(&Msg::Key(down(1108)))).is_none(), "the bounce is next");
+        assert!(b.filter(down(1108)).is_none());
+        assert!(b.filter(KeyEvent::Up(at(t, 1200))).is_none());
+        assert!(b.due(at(t, 1400), Some(&Msg::Key(down(1300)))).is_some(), "a real release before a real press");
     }
 
     #[test]

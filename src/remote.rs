@@ -359,7 +359,7 @@ struct Lost {
 }
 
 /// The GPU crashed, hung or kept failing, so every engine stays on the CPU
-/// until hasty restarts or the engine settings change.
+/// until the model unloads or the engine settings change.
 static GPU_FAILED: AtomicBool = AtomicBool::new(false);
 
 pub fn trust_gpu() {
@@ -485,7 +485,7 @@ impl Remote {
                 Ok(r) => return r,
                 Err(lost) => lost,
             };
-            let on_gpu = !self.proc.as_ref().is_some_and(|p| p.cpu) && self.info.as_ref().is_none_or(|i| i.on_gpu());
+            let on_gpu = self.proc.as_ref().is_some_and(|p| !p.cpu) && self.info.as_ref().is_none_or(|i| i.on_gpu());
             let loading = self.info.is_none();
             log!("speech engine error: {}", lost.why);
             if let Some(p) = &self.proc {
@@ -497,7 +497,7 @@ impl Remote {
                 return Err(if loading { Error::Load(lost.why) } else { Error::Run(lost.why) });
             }
             if tries.off_gpu {
-                log!("the GPU is out of use until hasty restarts or the engine settings change");
+                log!("the GPU is out of use until the model unloads or the engine settings change");
                 GPU_FAILED.store(true, Ordering::Relaxed);
             }
             self.begin(cfg, false).map_err(Error::Load)?;

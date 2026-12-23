@@ -183,8 +183,12 @@ fn curl_config(p: &Provider, path: &str, body: Option<&str>) -> String {
     let key = expand_env(&p.api_key);
     let url = format!("{}/{path}", expand_env(&p.base_url).trim_end_matches('/'));
     // A server that is off fails soon, and one on this machine is never asked
-    // through the proxy the system may have.
-    let mut lines = vec![format!("url = \"{}\"", quote(&url)), "connect-timeout = 10".into(), "noproxy = \"localhost,127.0.0.1,::1\"".into()];
+    // through the proxy the system may have. This replaces curl's own reading
+    // of NO_PROXY.
+    let own = ["no_proxy", "NO_PROXY"].iter().find_map(|v| std::env::var(v).ok()).filter(|v| !v.is_empty());
+    let direct = own.map(|v| if v.trim() == "*" { v } else { format!("localhost,127.0.0.1,::1,{v}") }); // no-tr
+    let direct = direct.as_deref().unwrap_or("localhost,127.0.0.1,::1"); // no-tr
+    let mut lines = vec![format!("url = \"{}\"", quote(&url)), "connect-timeout = 10".into(), format!("noproxy = \"{}\"", quote(direct))];
     let mut header = |h: String| lines.push(format!("header = \"{}\"", quote(&h)));
     if p.kind == "anthropic" {
         header(format!("x-api-key: {key}"));

@@ -200,6 +200,7 @@ fn history_path() -> PathBuf {
 impl App {
     fn new(page: Page) -> Self {
         let (cfg, wrong) = Config::load_what_reads();
+        let cfg = cfg.with_a_model();
         let broken = wrong.is_some();
         let error = wrong.map(|e| format!("{e}. The other settings are in use; fix the file or change a setting here to rewrite it.")).unwrap_or_default();
         i18n::init(&cfg.app.language);
@@ -300,7 +301,7 @@ impl App {
     /// Puts the default file in place of the old one, which stays beside it.
     fn start_over(&mut self) -> Result<(), String> {
         Config::repair()?;
-        self.saved = Config::load()?;
+        self.saved = Config::load()?.with_a_model();
         self.broken = false;
         self.error.clear();
         Ok(())
@@ -330,7 +331,7 @@ impl App {
         let m = mtime(&Config::path());
         if m != self.mtime {
             self.mtime = m;
-            match Config::load() {
+            match Config::load().map(Config::with_a_model) {
                 Ok(c) => {
                     self.cfg = c.clone();
                     self.broken = false;

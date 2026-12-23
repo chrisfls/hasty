@@ -91,7 +91,10 @@ function Stop-Hasty([string]$InstallDir) {
     # Ask it to quit cleanly first, so it saves its state.
     & (Join-Path $InstallDir 'hasty.exe') quit 2>$null | Out-Null
     # It first finishes the text of what was just said.
-    for ($i = 0; $i -lt 40 -and (Get-HastyIn $InstallDir); $i++) { Start-Sleep -Milliseconds 250 }
+    # The settings panel, or the hasty that runs this update, stays until it is
+    # stopped below, so ask for the one in the tray.
+    Start-Sleep -Milliseconds 500
+    for ($i = 0; $i -lt 40 -and "$(& (Join-Path $InstallDir 'hasty.exe') status 2>$null)" -match ' is running'; $i++) { Start-Sleep -Milliseconds 250 }
     Get-HastyIn $InstallDir | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 300
     return $true

@@ -274,8 +274,17 @@ impl Config {
     pub fn load_what_reads() -> (Config, Option<String>) {
         match Self::load() {
             Ok(c) => (c, None),
-            Err(e) => (Self::salvage(&std::fs::read_to_string(Self::path()).unwrap_or_default()), Some(e)),
+            Err(e) => (Self::salvage(&String::from_utf8_lossy(&std::fs::read(Self::path()).unwrap_or_default())), Some(e)),
         }
+    }
+
+    /// With another installed model when the chosen one's file is gone. That
+    /// is never saved: the file may come back, with its drive.
+    pub fn with_a_model(mut self) -> Config {
+        if let Some(m) = crate::catalog::instead_of_missing(&self) {
+            self.engine.model = m;
+        }
+        self
     }
 
     /// The defaults with each value of `text` that is valid on its own.
@@ -362,7 +371,10 @@ impl Config {
     pub fn save_over(&self, old: &Config) -> Result<(), String> {
         let path = Self::path();
         let _lock = Self::lock();
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|_| default_config().into_owned());
+        let text = match std::fs::read_to_string(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => default_config().into_owned(),
+            r => r.map_err(|e| format!("{}: {e}", path.display()))?,
+        };
         let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
         let new = toml::Value::try_from(self).map_err(|e| e.to_string())?;
         let old = toml::Value::try_from(old).map_err(|e| e.to_string())?;
@@ -388,7 +400,9 @@ impl Config {
     pub fn start_over() -> Result<PathBuf, String> {
         let path = Self::path();
         let backup = path.with_extension("toml.bak");
-        let _ = std::fs::copy(&path, &backup);
+        if path.exists() {
+            std::fs::copy(&path, &backup).map_err(|e| format!("{}: {e}", backup.display()))?;
+        }
         crate::util::write_whole(&path, &default_config()).map_err(|e| e.to_string())?;
         Ok(backup)
     }
