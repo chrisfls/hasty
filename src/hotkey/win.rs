@@ -76,7 +76,11 @@ fn handle(vk: u32, msg: u32) -> bool {
     let b = BINDINGS.read().unwrap();
     let m = mods_now();
     let now = Combo { mods: m, vk };
-    let action = b.takes().find(|(c, _)| *c == now).map(|(_, a)| a);
+    // Of two with the same keys, the translate shortcut gives way.
+    let action = [(b.post, Action::PostProcess), (b.transcribe, Action::Transcribe), (b.translate, Action::Translate)]
+        .into_iter()
+        .find(|(c, _)| *c == now)
+        .map(|(_, a)| a);
     if let Some(action) = action.filter(|_| !settings_focused()) {
         *held = Some((vk, action));
         send(KeyEvent::Down(action, Instant::now()));

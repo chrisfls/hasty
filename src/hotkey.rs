@@ -58,10 +58,10 @@ pub(crate) struct Bindings {
 }
 
 impl Bindings {
-    /// The shortcuts that start a take. Of two with the same keys, the first
-    /// wins; an empty or disabled one has no key.
+    /// The shortcuts to register that start a take. Of two with the same
+    /// keys, the first wins; an empty or disabled one has no key.
     pub fn takes(&self) -> impl Iterator<Item = (Combo, Action)> {
-        let all = [(self.translate, Action::Translate), (self.post, Action::PostProcess), (self.transcribe, Action::Transcribe)];
+        let all = [(self.transcribe, Action::Transcribe), (self.post, Action::PostProcess), (self.translate, Action::Translate)];
         (0..all.len()).filter(move |&i| all[i].0.vk != 0 && all[..i].iter().all(|x| x.0 != all[i].0)).map(move |i| all[i])
     }
 }
@@ -235,10 +235,10 @@ mod tests {
     }
 
     #[test]
-    fn equal_shortcuts_start_one_action() {
+    fn equal_shortcuts_register_once() {
         let key = |vk| Combo { mods: 0, vk };
-        let b = Bindings { transcribe: key(1), post: key(1), translate: key(2), cancel: key(3) };
-        assert_eq!(b.takes().map(|(c, a)| (c.vk, a)).collect::<Vec<_>>(), [(2, Action::Translate), (1, Action::PostProcess)]);
+        let b = Bindings { transcribe: key(1), post: key(2), translate: key(1), cancel: key(3) };
+        assert_eq!(b.takes().map(|(c, a)| (c.vk, a)).collect::<Vec<_>>(), [(1, Action::Transcribe), (2, Action::PostProcess)]);
         let b = Bindings { transcribe: key(1), ..Default::default() };
         assert_eq!(b.takes().map(|(_, a)| a).collect::<Vec<_>>(), [Action::Transcribe]);
     }
