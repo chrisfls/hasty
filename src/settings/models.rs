@@ -267,6 +267,10 @@ impl App {
         let q = self.model_search.trim().to_lowercase();
         let (live, translate) = (self.only_live, self.only_translate);
         let (live_word, translate_word) = (tr("Live preview"), tr("Translates"));
+        // Each word, with the languages it names in any language.
+        let all = self.catalog.clone();
+        let spoken: std::collections::BTreeSet<&String> = all.iter().flat_map(|e| &e.languages).collect();
+        let words: Vec<(&str, Vec<&String>)> = q.split_whitespace().map(|w| (w, spoken.iter().copied().filter(|l| catalog::language_match(l, &lang_label(l), w).is_some()).collect())).collect();
         let hit = |e: &Entry| {
             if (live && !e.caps.streaming) || (translate && !e.caps.translate) {
                 return false;
@@ -275,9 +279,6 @@ impl App {
                 return true;
             }
             let mut hay = format!("{} {} {} {} {}", e.name, e.family, e.description, e.id, e.id.replace(['-', '.'], " ")); // no-tr
-            for l in &e.languages {
-                hay += &format!(" {} {}", catalog::language_name(l), lang_label(l)); // no-tr
-            }
             hay.push(' ');
             for (has, word) in [(e.caps.streaming, &live_word), (e.caps.translate, &translate_word)] {
                 if has {
@@ -285,11 +286,10 @@ impl App {
                 }
             }
             let hay = hay.to_lowercase();
-            q.split_whitespace().all(|w| hay.contains(w) || e.languages.iter().any(|l| l.to_lowercase() == w))
+            words.iter().all(|(w, named)| hay.contains(w) || e.languages.iter().any(|l| named.contains(&l)))
         };
         let searching = !q.is_empty() || live || translate;
 
-        let all = self.catalog.clone();
         let pick_pos = |e: &Entry| picks.iter().position(|p| p.id == e.id).unwrap_or(usize::MAX);
         let worst = |e: &Entry| grade_rank(&overall(&grades(e, &langs)).replace(['—', '?'], "F")); // no-tr
         let missing = |e: &Entry| langs.iter().filter(|l| e.speaks(l).is_none()).count();

@@ -69,7 +69,7 @@ pub fn column<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egu
     ui.scope_builder(egui::UiBuilder::new().layout(Layout::top_down(start())), add)
 }
 
-/// Wrapped text. A right-to-left string is already in display order (see
+/// Wrapped text. A right-to-left string already has its words in display order (see
 /// `i18n::visual`), so egui breaks it from its logical end; the rows of each
 /// paragraph are put back in reading order and aligned to the right.
 pub fn wrapped(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, selectable: bool) -> egui::Response {

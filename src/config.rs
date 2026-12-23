@@ -219,7 +219,7 @@ impl Config {
         let mut base: toml::Table = toml::from_str(&default_config()).map_err(|e| e.to_string())?;
         let user: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
         merge(&mut base, user);
-        toml::Value::Table(base).try_into().map_err(|e: toml::de::Error| e.to_string())
+        toml::Value::Table(base).try_into().map_err(|e: toml::de::Error| e.to_string().split_whitespace().collect::<Vec<_>>().join(" "))
     }
 
     /// Where hasty keeps everything. Portable mode, as in Handy: with a file
