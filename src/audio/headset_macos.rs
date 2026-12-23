@@ -4,7 +4,7 @@
 //! AirPods the recording comes back silent.
 //!
 //! Ported from handy-recorder 0.1.2 (`backend/headset_macos.rs`), keyed by
-//! device name because cpal 0.16 does not expose CoreAudio UIDs.
+//! device name because that is what the settings store.
 
 use std::ffi::c_void;
 use std::ptr::{null, NonNull};
@@ -18,6 +18,17 @@ use objc2_core_audio::{
     AudioObjectPropertyAddress, AudioObjectPropertyScope, AudioObjectPropertySelector,
 };
 use objc2_core_foundation::{CFRetained, CFString};
+
+/// Names of the devices that record (`input`) or play. cpal opens every
+/// device to tell, which hangs when one virtual audio driver is stuck.
+pub fn device_names(input: bool) -> Vec<String> {
+    let scope = if input { kAudioObjectPropertyScopeInput } else { kAudioObjectPropertyScopeOutput };
+    devices()
+        .into_iter()
+        .filter(|&d| !ids(d, kAudioDevicePropertyStreams, scope).is_empty())
+        .filter_map(|d| string(d, kAudioDevicePropertyDeviceNameCFString))
+        .collect()
+}
 
 /// The name of the output device belonging to the Bluetooth headset whose
 /// microphone is named `input_name`. None when that microphone is not

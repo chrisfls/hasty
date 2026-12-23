@@ -35,19 +35,30 @@ pub struct Mic {
     headset: Mutex<Option<cpal::Stream>>,
 }
 
+/// The name the settings show and store.
+pub fn name_of(d: &cpal::Device) -> Option<String> {
+    d.description().ok().map(|n| n.name().to_string())
+}
+
 /// Input device names, for the settings panel.
 pub fn input_devices() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    return headset_macos::device_names(true);
+    #[cfg(not(target_os = "macos"))]
     cpal::default_host()
         .input_devices()
-        .map(|it| it.filter_map(|d| d.name().ok()).collect())
+        .map(|it| it.filter_map(|d| name_of(&d)).collect())
         .unwrap_or_default()
 }
 
 /// Output device names, for the cue device picker.
 pub fn output_devices() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    return headset_macos::device_names(false);
+    #[cfg(not(target_os = "macos"))]
     cpal::default_host()
         .output_devices()
-        .map(|it| it.filter_map(|d| d.name().ok()).collect())
+        .map(|it| it.filter_map(|d| name_of(&d)).collect())
         .unwrap_or_default()
 }
 
@@ -61,9 +72,10 @@ fn find_input(device_name: &str) -> Option<cpal::Device> {
     if device_name.is_empty() {
         return host.default_input_device();
     }
-    host.input_devices()
+    // The name first: supports_input opens the device.
+    host.devices()
         .ok()
-        .and_then(|mut it| it.find(|d| d.name().map(|n| n.contains(device_name)).unwrap_or(false)))
+        .and_then(|mut it| it.find(|d| name_of(d).is_some_and(|n| n.contains(device_name)) && d.supports_input()))
         .or_else(|| host.default_input_device())
 }
 
@@ -97,7 +109,7 @@ pub fn wanted_device(a: &crate::config::Audio) -> String {
 pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
     let device = find_input(device_name).ok_or("no microphone")?;
     let config = device.default_input_config().map_err(|e| e.to_string())?;
-    let rate = config.sample_rate().0;
+    let rate = config.sample_rate();
     let channels = config.channels() as usize;
     let only = match channel as usize {
         0 => None,
@@ -147,7 +159,7 @@ pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
     }
     .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
-    let name = device.name().unwrap_or_default();
+    let name = name_of(&device).unwrap_or_default();
     Ok(Mic { _stream: stream, buf, armed, rate, device: device_name.to_string(), channel, name, headset: Mutex::new(None) })
 }
 
@@ -214,9 +226,9 @@ impl Mic {
 #[cfg(target_os = "macos")]
 fn silent_output(name: &str) -> Result<cpal::Stream, String> {
     let device = cpal::default_host()
-        .output_devices()
+        .devices()
         .map_err(|e| e.to_string())?
-        .find(|d| d.name().is_ok_and(|n| n == name))
+        .find(|d| name_of(d).is_some_and(|n| n == name) && d.supports_output())
         .ok_or("the output device is gone")?;
     let config = device.default_output_config().map_err(|e| e.to_string())?;
     let format = config.sample_format();

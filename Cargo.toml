@@ -6,7 +6,7 @@ description = "Push-to-talk local dictation with a tiny footprint. A Handy clone
 license = "MIT"
 
 [dependencies]
-cpal = "0.16"
+cpal = "0.17.3"
 arboard = { version = "3", default-features = false }
 serde = { version = "1", features = ["derive"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "display", "serde", "std"] }
@@ -40,7 +40,7 @@ ksni = { version = "0.3", default-features = false, features = ["blocking", "asy
 # Wayland clipboard too.
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 # Already in the tree through cpal; used to quiet ALSA's stderr chatter.
-alsa-sys = "0.3"
+alsa-sys = "0.4"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.21", default-features = false }

@@ -93,14 +93,14 @@ fn play_cpal(data: &[u8], device: &str) -> Result<(), String> {
     let dev = if device.is_empty() {
         host.default_output_device()
     } else {
-        host.output_devices()
+        host.devices()
             .ok()
-            .and_then(|mut it| it.find(|d| d.name().map(|n| n.contains(device)).unwrap_or(false)))
+            .and_then(|mut it| it.find(|d| crate::audio::name_of(d).is_some_and(|n| n.contains(device)) && d.supports_output()))
             .or_else(|| host.default_output_device())
     }
     .ok_or("no output device")?;
     let config = dev.default_output_config().map_err(|e| e.to_string())?;
-    let rate = config.sample_rate().0 as usize;
+    let rate = config.sample_rate() as usize;
     let out_ch = config.channels() as usize;
     let pcm = std::sync::Arc::new(crate::audio::resample(&mono, spec.sample_rate as usize, rate));
     let secs = pcm.len() as f64 / rate as f64;
