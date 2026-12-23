@@ -149,34 +149,29 @@ pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
             crate::log!("audio stream error: {e}");
         }
     };
-    #[allow(unused_mut)]
-    let mut cfg = config.config();
-    // ALSA's own default is a few milliseconds on some devices, which overruns
-    // and loses words while the model loads. Dictation can wait 100 ms.
-    #[cfg(target_os = "linux")]
-    if let cpal::SupportedBufferSize::Range { min, max } = *config.buffer_size() {
-        cfg.buffer_size = cpal::BufferSize::Fixed((rate / 10).clamp(min, max.max(min)));
-    }
-    let format = config.sample_format();
     // Average all channels into mono.
     macro_rules! build {
-        ($t:ty) => {
-            device.build_input_stream(
-                cfg,
-                move |d: &[$t], _: &_| push(&mut d.chunks(channels).map(|f| mix(f, only, cpal::Sample::to_float_sample))),
-                err,
-                None,
-            )
-        };
+        ($t:ty, $cfg:expr) => {{
+            let push = push.clone();
+            let data = move |d: &[$t], _: &_| push(&mut d.chunks(channels).map(|f| mix(f, only, cpal::Sample::to_float_sample)));
+            device.build_input_stream($cfg, data, err.clone(), None).map_err(|e| e.to_string())
+        }};
     }
-    let stream = match format {
-        cpal::SampleFormat::F32 => build!(f32),
-        cpal::SampleFormat::I32 => build!(i32),
-        cpal::SampleFormat::I24 => build!(cpal::I24),
-        cpal::SampleFormat::I16 => build!(i16),
-        f => return Err(format!("unsupported sample format {f:?}")),
-    }
-    .map_err(|e| e.to_string())?;
+    let build = |cfg: cpal::StreamConfig| match config.sample_format() {
+        cpal::SampleFormat::F32 => build!(f32, cfg),
+        cpal::SampleFormat::I32 => build!(i32, cfg),
+        cpal::SampleFormat::I24 => build!(cpal::I24, cfg),
+        cpal::SampleFormat::I16 => build!(i16, cfg),
+        f => Err(format!("unsupported sample format {f:?}")),
+    };
+    // cpal's default on ALSA is two short periods, which can overrun and lose
+    // words while the model loads. Dictation can wait 100 ms, on the devices
+    // that take it.
+    #[cfg(target_os = "linux")]
+    let stream = build(cpal::StreamConfig { buffer_size: cpal::BufferSize::Fixed(rate / 10), ..config.config() })
+        .or_else(|_| build(config.config()))?;
+    #[cfg(not(target_os = "linux"))]
+    let stream = build(config.config())?;
     stream.play().map_err(|e| e.to_string())?;
     let name = name_of(&device).unwrap_or_default();
     Ok(Mic { _stream: stream, buf, armed, failed, rate, device: device_name.to_string(), channel, name, headset: Mutex::new(None) })
