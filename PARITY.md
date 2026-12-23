@@ -53,7 +53,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 
 | Handy | hasty | Status | Notes |
 |---|---|---|---|
-| Selected model | `engine.model` | ✅ | When its file is gone, hasty picks another one on the computer at start, as in Handy |
+| Selected model | `engine.model` | ✅ | When its file is gone, hasty uses another one on the computer until it is back; Handy changes the setting |
 | Browse, download, delete | panel, `hasty models` | 🟡 | Handy's catalog, recommended picks first, sha256 checked; a stalled download goes on from the mirror. hasty never deletes a model from the Hugging Face cache it shares with Handy |
 | Model catalog | `hasty models update` | ✅ | Handy's catalog is embedded; a newer one is fetched from where Handy gets it |
 | Speed and quality grades per language | panel, `hasty models info` | ✅ | |
@@ -70,7 +70,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 |---|---|---|---|
 | VAD on or off | `transcription.vad` | ✅ | hasty adds `vad_threshold`, on its Experimental page |
 | VAD backend (Silero / Earshot) | `transcription.vad_backend` | ✅ | Behind the experimental toggle, as in Handy. `vad_threshold` applies to both |
-| Long-form chunking | `transcription.chunk_long_audio` | ✅ | hasty also transcribes each finished chunk while you still speak, on the models that take long audio in chunks |
+| Long-form chunking | `transcription.chunk_long_audio` | ✅ | hasty also transcribes each finished chunk while you still speak, on the models that take long audio in chunks. Files and retries are always split |
 | Filler word removal and custom fillers | `transcription.remove_filler_words`, `custom_filler_words` | 🟡 | With no language set, the text tells it, as in Handy. Custom fillers add to the built-in ones; Handy's replace them, and have no control in its panel. hasty's are on its Experimental page |
 | Custom words | `transcription.custom_words` | ✅ | |
 | Word correction threshold | `transcription.word_correction_threshold` | ✅ | |
