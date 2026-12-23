@@ -342,12 +342,13 @@ fn start(cfg: &Config, mic: &mut Option<Mic>, action: Action) -> bool {
     }
     let opened = sync_mic(cfg, mic, true);
     let Some(m) = mic.as_ref() else {
-        notice(cfg, match opened {
-            _ if !crate::util::microphone_allowed() => "Microphone Access Denied",
-            Err(audio::OpenError::Denied) => "Microphone Access Denied",
-            Err(audio::OpenError::Other(_)) => "Failed to Start Recording",
-            _ => "No Microphone Found",
-        });
+        if matches!(opened, Err(audio::OpenError::Denied)) || !crate::util::microphone_allowed() {
+            notice(cfg, "Microphone Access Denied");
+        } else if matches!(opened, Err(audio::OpenError::Other(_))) {
+            notice(cfg, "Failed to Start Recording");
+        } else {
+            notice(cfg, "No Microphone Found");
+        }
         return false;
     };
     // Before the cue and its pause, so the first words are not lost.
@@ -633,6 +634,6 @@ mod tests {
         assert_eq!(e.len(), 2);
         cfg.engine.model = "/c.gguf".into();
         engine_for(&mut e, &cfg, &cfg);
-        assert_eq!(e.iter().map(|r| r.model().to_str().unwrap()).collect::<Vec<_>>(), ["/b.gguf", "/c.gguf"]);
+        assert_eq!(e.iter().map(|r| r.model().file_name().unwrap()).collect::<Vec<_>>(), ["b.gguf", "c.gguf"]);
     }
 }

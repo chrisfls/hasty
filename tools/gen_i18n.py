@@ -31,7 +31,7 @@ def norm(s):
 
 
 LIT = r'"((?:[^"\\]|\\.)*)"'
-CALL = re.compile(r'\b(?:t|tf|tr|trf|notice)\(\s*' + LIT)
+CALL = re.compile(r'\b(?:(?:t|tf|tr|trf|notice)\(\s*|notice\([^")]*,\s*)' + LIT)
 
 
 def unquote(s):
@@ -114,6 +114,7 @@ def main():
                 table[s] = tr[code]
         with open(os.path.join(ROOT, "assets", "i18n", f"{code}.json"), "w", encoding="utf-8") as f:
             json.dump(table, f, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    os.makedirs(os.path.join(ROOT, "target"), exist_ok=True)
     with open(os.path.join(ROOT, "target", "i18n_untranslated.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(missing))
     print(f"{len(keys)} from Handy, {len(extra)} hasty strings, {len(missing)} literals untranslated (target/i18n_untranslated.txt)")

@@ -69,7 +69,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 |---|---|---|---|
 | VAD on or off | `transcription.vad` | ✅ | hasty adds `vad_threshold` |
 | VAD backend (Silero / Earshot) | `transcription.vad_backend` | ✅ | Behind the experimental toggle, as in Handy. `vad_threshold` applies to both |
-| Long-form chunking | `transcription.chunk_long_audio` | ✅ | |
+| Long-form chunking | `transcription.chunk_long_audio` | ✅ | hasty also transcribes each finished chunk while you still speak, on the models that take long audio in chunks |
 | Filler word removal and custom fillers | `transcription.remove_filler_words`, `custom_filler_words` | 🟡 | Custom fillers add to the built-in ones; Handy's replace them |
 | Custom words | `transcription.custom_words` | ✅ | |
 | Word correction threshold | `transcription.word_correction_threshold` | ✅ | |
@@ -105,7 +105,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | Recording retention | `history.keep_recordings` | ✅ | Handy's "Never" is `forever`; hasty adds `never`, which saves no recordings and shows in the panel only when `config.toml` has it |
 | Copy, delete, play, open folder | panel, `hasty history` | ✅ | |
 | Star an entry so it is never pruned | panel, `hasty history star` | ✅ | |
-| Retry a transcription | panel, `hasty history retry` | ✅ | Also of a dictation that failed |
+| Retry a transcription | panel, `hasty history retry` | ✅ | Also of a dictation that failed, came out empty or was cut short by a crash: the recording is saved before the engine gets it |
 | Transcribe audio files | panel, `hasty transcribe`, `hasty -f` | ✅ | wav, mp3, flac, ogg, opus, m4a |
 
 ## Advanced, debug and about
@@ -128,7 +128,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 
 | Handy | hasty | Status | Notes |
 |---|---|---|---|
-| `--toggle-transcription`, `--toggle-post-process`, `--cancel` | same flags | ✅ | Start hasty when it is not running |
+| `--toggle-transcription`, `--toggle-post-process`, `--cancel` | same flags | ✅ | Start hasty when it is not running. hasty adds `--toggle-translate` |
 | `--start-hidden`, `--no-tray`, `--debug` | same flags | ✅ | |
 | `-f` benchmark, `--list-models`, `--list-devices` | same flags | 🟡 | `-f` cuts silence with the VAD when it is on, and exits with 1 on any error; Handy has a code for each |
 
@@ -146,7 +146,7 @@ Defaults that differ from Handy's:
 |---|---|---|
 | Transcribe shortcut | `ctrl+space` | `option+space` on macOS, `ctrl+alt+space` on Linux |
 | Paste method on Linux | `ctrl_v` | `shift_insert` |
-| `output.paste_delay_after_ms` | 150 | 60; 500 on Linux |
+| `output.paste_delay_after_ms` | 150; 500 on Linux | 60; 500 on Linux |
 | `feedback.sounds` | on | off |
 | `feedback.overlay_position` | `top` | `bottom` |
 | `feedback.overlay_style` on Linux | `live` | `none` |
@@ -155,8 +155,10 @@ Defaults that differ from Handy's:
 
 Behaviour that differs:
 
-- A shortcut pressed while a take is being transcribed does nothing, so it never starts a stray recording. Handy queues it.
-- The model runs inside hasty. A crash in the graphics driver ends hasty; Handy runs the model in a process of its own, and falls back to the CPU after a crash.
+- A shortcut pressed while a take is being transcribed starts the next one at once, and the texts are pasted in order. Handy waits for the first to finish before it records.
+- The speech engine runs in a process of its own, `hasty engine`, as in Handy. After a crash or a hang, hasty transcribes the same take again in a fresh one, on the CPU when the graphics card failed.
+- The dictation model and the translation model stay loaded side by side while `engine.unload_after` allows, so changing shortcut loads nothing.
+- API keys go to `curl` through its standard input, never its command line, which other programs can read.
 - Notices, such as "Failed to Paste Text", go away after a few seconds. Handy keeps some until you close them.
 
 Handy has no match for the translate shortcut, `hotkeys.transcribe_translate`, and its own model, `engine.translate_model`. hasty's own features stay out of Handy's pages: they have an Experimental page, in the sidebar while `app.experimental` is on.

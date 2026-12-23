@@ -9,10 +9,12 @@
 //! A take is Begin, any number of Feed, then End; every take gets exactly one
 //! Done or Failed, after its End or its Cancel.
 
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::collections::VecDeque;
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -27,6 +29,8 @@ const MAX_SECTION: usize = 1 << 30;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(180);
 /// How long a cancelled engine has to stop before it is killed.
 const CANCEL_GRACE: Duration = Duration::from_secs(2);
+/// Lines of the engine's stderr to log after a crash.
+const LAST_WORDS: usize = 8;
 
 #[derive(Serialize, Deserialize, Debug)]
 enum Req {
@@ -248,6 +252,7 @@ struct Proc {
     tx: Sender<(Req, Vec<f32>)>,
     rx: Receiver<Event>,
     cpu: bool,
+    words: Arc<Mutex<VecDeque<String>>>,
 }
 
 impl Proc {
@@ -261,7 +266,7 @@ impl Proc {
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("cannot start the speech engine: {e}"))?;
         let mut sin = BufWriter::new(child.stdin.take().unwrap());
@@ -282,7 +287,19 @@ impl Proc {
                 }
             }
         });
-        Ok(Proc { child, tx, rx, cpu })
+        // The engine's last words, for the log when it crashes.
+        let words = Arc::new(Mutex::new(VecDeque::new()));
+        let (said, serr) = (words.clone(), child.stderr.take().unwrap());
+        std::thread::spawn(move || {
+            for line in BufReader::new(serr).split(b'\n').map_while(Result::ok) {
+                let mut w = said.lock().unwrap();
+                if w.len() == LAST_WORDS {
+                    w.pop_front();
+                }
+                w.push_back(String::from_utf8_lossy(&line).trim().chars().take(300).collect::<String>());
+            }
+        });
+        Ok(Proc { child, tx, rx, cpu, words })
     }
 
     fn send(&self, req: Req, pcm: Vec<f32>) {
@@ -411,6 +428,9 @@ impl Remote {
             let on_cpu = self.proc.as_ref().is_some_and(|p| p.cpu) || self.info.as_ref().is_some_and(|i| !i.on_gpu());
             let loading = self.info.is_none();
             log!("speech engine error: {lost}");
+            if let Some(p) = &self.proc {
+                p.words.lock().unwrap().iter().filter(|l| !l.is_empty()).for_each(|l| log!("  {l}"));
+            }
             self.proc = None;
             self.info = None;
             if again {
