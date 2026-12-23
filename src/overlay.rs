@@ -84,7 +84,15 @@ pub fn set_text(text: &str) {
 /// Shows `title` (English; translated here) for a few seconds, with what to
 /// do about it.
 pub fn notice(title: &str) {
-    *NOTICE.lock().unwrap() = (t(title), advice(title));
+    show_notice(t(title), advice(title));
+}
+
+pub fn notice_only(title: &str) {
+    show_notice(t(title), String::new());
+}
+
+fn show_notice(title: String, advice: String) {
+    *NOTICE.lock().unwrap() = (title, advice);
     STATE.store(State::Notice as u8, Ordering::Relaxed);
     post();
 }

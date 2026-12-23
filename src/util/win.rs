@@ -55,6 +55,12 @@ pub fn autostart_enabled() -> bool {
     ok
 }
 
+/// Whether the entry starts a file that is no longer there.
+pub fn autostart_broken() -> bool {
+    let v = read_hkcu("Software\\Microsoft\\Windows\\CurrentVersion\\Run", "hasty");
+    v.is_some_and(|v| !std::path::Path::new(v.trim_matches('"')).exists())
+}
+
 pub fn set_autostart(on: bool) {
     let Some(key) = run_key(KEY_WRITE) else { return };
     unsafe {
@@ -77,7 +83,7 @@ fn read_hkcu(path: &str, value: &str) -> Option<String> {
     let v = HSTRING::from(value);
     unsafe {
         RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(p.as_ptr()), None, KEY_READ, &mut key).ok().ok()?;
-        let mut buf = [0u16; 64];
+        let mut buf = [0u16; 1024];
         let mut len = (buf.len() * 2) as u32;
         let r = RegQueryValueExW(key, PCWSTR(v.as_ptr()), None, None, Some(buf.as_mut_ptr() as *mut u8), Some(&mut len));
         let _ = RegCloseKey(key);

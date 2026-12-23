@@ -257,12 +257,57 @@ impl Config {
         Self::dir().join("config.toml")
     }
 
+    /// Makes the folder, for this user's eyes only: it has API keys, texts
+    /// and recordings.
+    pub fn make_dir() {
+        let dir = Self::dir();
+        let _ = std::fs::create_dir_all(&dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    /// The settings of the file, and what is wrong with it. One bad value
+    /// leaves the others alone.
+    pub fn load_what_reads() -> (Config, Option<String>) {
+        match Self::load() {
+            Ok(c) => (c, None),
+            Err(e) => (Self::salvage(&std::fs::read_to_string(Self::path()).unwrap_or_default()), Some(e)),
+        }
+    }
+
+    /// The defaults with each value of `text` that is valid on its own.
+    fn salvage(text: &str) -> Config {
+        let mut good = toml::Table::new();
+        let parsed = |t: &toml::Table| Self::parse(&toml::to_string(t).unwrap_or_default()).ok();
+        for (section, v) in text.parse::<toml::Table>().unwrap_or_default() {
+            let toml::Value::Table(keys) = v else { continue };
+            for (key, v) in keys {
+                let mut with = good.clone();
+                if let toml::Value::Table(t) = with.entry(section.clone()).or_insert_with(|| toml::Table::new().into()) {
+                    t.insert(key, v);
+                }
+                if parsed(&with).is_some() {
+                    good = with;
+                }
+            }
+        }
+        parsed(&good).unwrap_or_default()
+    }
+
+    /// Holds other hasty processes off the file until dropped.
+    fn lock() -> Option<std::fs::File> {
+        crate::util::lock_file(&Self::path().with_extension("lock"))
+    }
+
     /// Reads the config, writing the defaults on first run.
     pub fn load() -> Result<Config, String> {
         let path = Self::path();
         if !path.exists() {
-            let _ = std::fs::create_dir_all(Self::dir());
-            std::fs::write(&path, &*default_config()).map_err(|e| e.to_string())?;
+            Self::make_dir();
+            crate::util::write_whole(&path, &default_config()).map_err(|e| e.to_string())?;
         }
         let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
         Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
@@ -316,6 +361,7 @@ impl Config {
     /// user's comments and layout everywhere else.
     pub fn save_over(&self, old: &Config) -> Result<(), String> {
         let path = Self::path();
+        let _lock = Self::lock();
         let text = std::fs::read_to_string(&path).unwrap_or_else(|_| default_config().into_owned());
         let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
         let new = toml::Value::try_from(self).map_err(|e| e.to_string())?;
@@ -335,7 +381,7 @@ impl Config {
                 doc[section.as_str()][key.as_str()] = to_item(key, v)?;
             }
         }
-        std::fs::write(&path, doc.to_string()).map_err(|e| e.to_string())
+        crate::util::write_whole(&path, &doc.to_string()).map_err(|e| e.to_string())
     }
 
     /// Writes the default file. Returns where the old one is.
@@ -343,7 +389,16 @@ impl Config {
         let path = Self::path();
         let backup = path.with_extension("toml.bak");
         let _ = std::fs::copy(&path, &backup);
-        std::fs::write(&path, &*default_config()).map_err(|e| e.to_string())?;
+        crate::util::write_whole(&path, &default_config()).map_err(|e| e.to_string())?;
+        Ok(backup)
+    }
+
+    /// Replaces a file that cannot be read with what could be read of it.
+    /// Returns where the old one is.
+    pub fn repair() -> Result<PathBuf, String> {
+        let (good, _) = Self::load_what_reads();
+        let backup = Self::start_over()?;
+        good.save_over(&Config::default())?;
         Ok(backup)
     }
 
@@ -532,6 +587,15 @@ fn to_item(key: &str, v: &toml::Value) -> Result<toml_edit::Item, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_bad_value_leaves_the_others() {
+        let text = "[audio]\nmicrophone = \"Desk\"\nchannel = \"two\"\n[history]\nlimit = 7\n[nonsense]\na = 1\n";
+        assert!(Config::parse(text).is_err());
+        let c = Config::salvage(text);
+        assert_eq!((c.audio.microphone.as_str(), c.audio.channel, c.history.limit), ("Desk", Config::default().audio.channel, 7));
+        assert_eq!(Config::salvage("[audio\n"), Config::default());
+    }
 
     #[test]
     fn defaults_parse_and_merge() {

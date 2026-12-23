@@ -242,3 +242,48 @@ pub fn launch_settings_page(page: &str) {
         let _ = std::process::Command::new(exe).args(["settings", page]).spawn();
     }
 }
+/// Makes curl give up on a server that does not answer, or that sends nearly
+/// nothing for a minute. Without this it waits for ever.
+pub const CURL_STALLS: [&str; 6] = ["--connect-timeout", "15", "--speed-limit", "1024", "--speed-time", "60"];
+
+/// Points the start with the system at this hasty when the one it names is
+/// gone, as after a move. Another copy that is still there keeps its place.
+pub fn renew_autostart() {
+    if autostart_enabled() && autostart_broken() {
+        crate::log!("the start with the system named a hasty that is gone; it starts this one now");
+        set_autostart(true);
+    }
+}
+
+/// Writes `text` to `path` whole or not at all, readable by this user only.
+/// A link, as dotfiles use, stays one.
+pub fn write_whole(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let mut new = path.clone().into_os_string();
+    new.push(format!(".{}.new", std::process::id()));
+    let new = std::path::PathBuf::from(new);
+    let mut o = std::fs::OpenOptions::new();
+    o.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let r = o.open(&new).and_then(|mut f| {
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&new, &path)
+    });
+    if r.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    r
+}
+
+/// Waits for the lock file at `path` and holds it until dropped.
+pub fn lock_file(path: &std::path::Path) -> Option<std::fs::File> {
+    crate::config::Config::make_dir();
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
+    f.lock().ok()?;
+    Some(f)
+}
+

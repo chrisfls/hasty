@@ -287,7 +287,7 @@ impl App {
 
     /// Puts the default file in place of the old one, which stays beside it.
     fn start_over(&mut self) -> Result<(), String> {
-        Config::start_over()?;
+        Config::repair()?;
         self.saved = Config::load()?;
         self.broken = false;
         self.error.clear();

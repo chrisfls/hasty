@@ -60,7 +60,9 @@ objc2 = "0.6"
 objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFString"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSEnumerator", "NSDate", "NSString", "NSRunLoop"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSRunningApplication", "NSResponder", "NSPasteboard", "NSPasteboardItem", "NSScreen"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSRunningApplication", "NSResponder", "NSPasteboard", "NSPasteboardItem", "NSScreen", "NSWindow"] }
+# What the pill may do to the app in front. Already in the tree through eframe.
+winit = { version = "0.30", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -87,6 +89,7 @@ features = [
   "Win32_System_Ole",
   "Win32_System_LibraryLoader",
   "Win32_System_Registry",
+  "Win32_System_RemoteDesktop",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
   "Win32_UI_Controls_Dialogs",

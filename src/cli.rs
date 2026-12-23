@@ -221,6 +221,15 @@ fn dispatch(a: &Args) -> Result<i32, String> {
     }
 }
 
+/// `p` as it may be shown: the output of commands ends up in transcripts of
+/// agents and in bug reports. A reference such as `${NAME}` is no secret.
+fn without_key(p: &config::Provider) -> config::Provider {
+    let k = p.api_key.as_str();
+    let reference = k.starts_with('$') || (k.len() > 2 && k.starts_with('%') && k.ends_with('%'));
+    let shown = if k.is_empty() || reference { k } else { "(hidden)" };
+    config::Provider { api_key: shown.into(), ..p.clone() }
+}
+
 /// Handy's keyboard diagnostic: counts key and mouse events for a while.
 fn diagnose(a: &Args) -> Result<i32, String> {
     let secs: u64 = a.opt("--secs").map(|s| s.parse().map_err(|_| format!("--secs: '{s}' is not a number"))).transpose()?.unwrap_or(10);
@@ -852,7 +861,7 @@ fn provider_cmd(a: &Args) -> Result<i32, String> {
     match a.pos(1).unwrap_or("list") {
         "list" | "ls" => {
             if a.flag("--json") {
-                println!("{}", serde_json::to_string_pretty(&pp.providers).unwrap_or_default());
+                println!("{}", serde_json::to_string_pretty(&pp.providers.iter().map(without_key).collect::<Vec<_>>()).unwrap_or_default());
             } else {
                 for p in &pp.providers {
                     let mark = if pp.enabled && p.name == pp.provider { "*" } else { " " };
@@ -865,7 +874,7 @@ fn provider_cmd(a: &Args) -> Result<i32, String> {
         }
         "show" => {
             let p = &pp.providers[find(pp, a.need(2, "a provider name")?)?];
-            println!("{}", toml::to_string(p).map_err(|e| e.to_string())?);
+            println!("{}", toml::to_string(&without_key(p)).map_err(|e| e.to_string())?);
             return Ok(0);
         }
         "models" => {

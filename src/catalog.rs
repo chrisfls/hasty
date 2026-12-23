@@ -176,20 +176,29 @@ fn parse(json: &str) -> Result<Root, String> {
     Ok(r)
 }
 
+/// The catalog fetched last. One from before this build is older than the
+/// embedded one, so it no longer counts.
+fn fetched() -> Option<Root> {
+    let at = std::fs::metadata(cache_path()).and_then(|m| m.modified()).ok()?;
+    let built = std::env::current_exe().and_then(std::fs::metadata).and_then(|m| m.modified()).ok();
+    if built.is_some_and(|b| at < b) {
+        return None;
+    }
+    std::fs::read_to_string(cache_path()).ok().and_then(|s| parse(&s).ok())
+}
+
 fn root() -> Arc<Root> {
     if let Some(r) = ROOT.read().unwrap().as_ref() {
         return r.clone();
     }
-    let fetched = std::fs::read_to_string(cache_path()).ok().and_then(|s| parse(&s).ok());
-    let r = Arc::new(fetched.unwrap_or_else(|| parse(EMBEDDED).expect("embedded catalog")));
+    let r = Arc::new(fetched().unwrap_or_else(|| parse(EMBEDDED).expect("embedded catalog")));
     *ROOT.write().unwrap() = Some(r.clone());
     r
 }
 
 /// "embedded" or "updated", and the number of models.
 pub fn source() -> (&'static str, usize) {
-    let fetched = std::fs::read_to_string(cache_path()).ok().and_then(|s| parse(&s).ok()).is_some();
-    (if fetched { "updated" } else { "embedded" }, root().models.len())
+    (if fetched().is_some() { "updated" } else { "embedded" }, root().models.len())
 }
 
 /// Fetches the package's newest catalog. Ok(true) when it differs from the
@@ -209,7 +218,7 @@ pub fn update() -> Result<bool, String> {
         let body = String::from_utf8_lossy(&out.stdout).to_string();
         match parse(&body) {
             Ok(r) => {
-                let old = std::fs::read_to_string(cache_path()).unwrap_or_else(|_| EMBEDDED.to_string());
+                let old = fetched().and_then(|_| std::fs::read_to_string(cache_path()).ok()).unwrap_or_else(|| EMBEDDED.to_string());
                 let changed = serde_json::from_str::<serde_json::Value>(&old).ok() != serde_json::from_str::<serde_json::Value>(&body).ok();
                 let _ = std::fs::create_dir_all(Config::dir());
                 std::fs::write(cache_path(), &body).map_err(|e| e.to_string())?;
@@ -269,6 +278,17 @@ pub fn entries() -> Vec<Entry> {
 /// The catalog entry of the configured model, if it is a catalog model.
 pub fn selected(model: &str) -> Option<Entry> {
     entries().into_iter().find(|e| e.is_selected(model))
+}
+
+/// Another installed model, when the selected one's file is gone, as Handy
+/// picks one. One on a drive that is away stays selected.
+pub fn instead_of_missing(cfg: &Config) -> Option<String> {
+    let gone = cfg.model_path();
+    if gone.exists() || (Path::new(&cfg.engine.model).is_absolute() && !gone.parent().is_some_and(Path::exists)) {
+        return None;
+    }
+    let known = entries().iter().find(|e| e.installed()).map(Entry::config_value);
+    known.or_else(|| crate::config::available_models().into_iter().next())
 }
 
 /// The shared spoken-language detector (VoxLingua107).
@@ -724,44 +744,41 @@ impl Download {
                 format!("https://huggingface.co/{}/resolve/{}/{}", e.repo, e.revision, e.file),
                 format!("https://blob.handy.computer/{}/{}/{}", e.repo, e.revision, e.file),
             ];
-            let mut last_err = String::new();
-            let mut ok = false;
+            let stopped = || *cancelled.lock().unwrap();
+            let mut result = Err(String::new());
             for url in &urls {
-                if *cancelled.lock().unwrap() {
+                if stopped() {
                     return;
                 }
-                match run_curl(url, &part, &child) {
-                    Ok(()) => {
-                        ok = true;
-                        break;
+                *status.lock().unwrap() = Status::Downloading;
+                // An attempt that ended while checking left it whole, and
+                // servers refuse to go on from the end of a file.
+                let whole = e.size > 0 && std::fs::metadata(&part).is_ok_and(|m| m.len() == e.size);
+                result = if whole { Ok(()) } else { run_curl(url, &part, &child) };
+                if stopped() {
+                    return;
+                }
+                if result.is_ok() {
+                    *status.lock().unwrap() = Status::Verifying;
+                    let sum = sha256_file(&part);
+                    // The file may be another download's by now.
+                    if stopped() {
+                        return;
                     }
-                    Err(err) => {
-                        crate::log!("download failed from {url}: {err}");
-                        last_err = err;
-                    }
+                    result = match sum {
+                        Ok(h) if e.sha256.is_empty() || h == e.sha256 => std::fs::rename(&part, e.own_path()).map_err(|x| x.to_string()),
+                        Ok(_) => {
+                            let _ = std::fs::remove_file(&part);
+                            Err("checksum mismatch; the file was corrupted".into())
+                        }
+                        Err(x) => Err(x),
+                    };
+                }
+                match &result {
+                    Ok(()) => break,
+                    Err(err) => crate::log!("download failed from {url}: {err}"),
                 }
             }
-            if *cancelled.lock().unwrap() {
-                return;
-            }
-            if !ok {
-                *status.lock().unwrap() = Status::Failed(last_err);
-                return;
-            }
-            *status.lock().unwrap() = Status::Verifying;
-            let sum = sha256_file(&part);
-            // The file may be another download's by now.
-            if *cancelled.lock().unwrap() {
-                return;
-            }
-            let result = match sum {
-                Ok(h) if e.sha256.is_empty() || h == e.sha256 => std::fs::rename(&part, e.own_path()).map_err(|x| x.to_string()),
-                Ok(_) => {
-                    let _ = std::fs::remove_file(&part);
-                    Err("checksum mismatch; the file was corrupted".into())
-                }
-                Err(x) => Err(x),
-            };
             *status.lock().unwrap() = match result {
                 Ok(()) => {
                     crate::log!("downloaded model {}", e.file);
@@ -811,7 +828,7 @@ impl Download {
 fn run_curl(url: &str, part: &PathBuf, slot: &Arc<Mutex<Option<Child>>>) -> Result<(), String> {
     let mut cmd = Command::new("curl");
     // -C - resumes a partial file left by an earlier attempt.
-    cmd.args(["-L", "-f", "-sS", "--retry", "2", "-C", "-", "-o"]).arg(part).arg(url);
+    cmd.args(["-L", "-f", "-sS", "--retry", "2", "-C", "-"]).args(crate::util::CURL_STALLS).arg("-o").arg(part).arg(url);
     cmd.stdout(Stdio::null()).stderr(Stdio::piped());
     #[cfg(windows)]
     {

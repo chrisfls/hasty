@@ -125,10 +125,7 @@ fn edit(f: impl FnOnce(&mut Vec<Entry>)) {
     let _lock = lock();
     let r = read().and_then(|mut e| {
         f(&mut e);
-        // Whole or not at all, whatever happens meanwhile.
-        let new = path().with_extension("new");
-        std::fs::write(&new, e.iter().map(Entry::line).collect::<String>())?;
-        std::fs::rename(&new, path())
+        crate::util::write_whole(&path(), &e.iter().map(Entry::line).collect::<String>())
     });
     if let Err(e) = r {
         crate::log!("cannot update the history: {e}");
@@ -137,10 +134,7 @@ fn edit(f: impl FnOnce(&mut Vec<Entry>)) {
 
 /// Holds other hasty processes off the history until dropped.
 fn lock() -> Option<std::fs::File> {
-    let _ = std::fs::create_dir_all(Config::dir());
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path().with_extension("lock")).ok()?;
-    f.lock().ok()?;
-    Some(f)
+    crate::util::lock_file(&path().with_extension("lock"))
 }
 
 /// Starts each progress line of `hasty history retry --progress`.
@@ -203,6 +197,7 @@ pub fn starred() -> std::collections::HashSet<String> {
 }
 
 pub fn set_starred(time: &str, on: bool) {
+    let _lock = lock();
     let mut s = starred();
     if on {
         s.insert(time.to_string());
@@ -211,7 +206,7 @@ pub fn set_starred(time: &str, on: bool) {
     }
     let mut v: Vec<String> = s.into_iter().collect();
     v.sort();
-    let _ = std::fs::write(starred_path(), v.iter().map(|t| format!("{t}\n")).collect::<String>());
+    let _ = crate::util::write_whole(&starred_path(), &v.iter().map(|t| format!("{t}\n")).collect::<String>());
 }
 
 pub fn delete(time: &str) {

@@ -29,6 +29,21 @@ pub fn cancel_token() -> &'static CancelToken {
     TOKEN.get_or_init(CancelToken::new)
 }
 
+/// Set when the backend failed, as when a graphics driver resets: it may fail
+/// every later run in this process too.
+static LOST: AtomicBool = AtomicBool::new(false);
+
+pub fn lost() -> bool {
+    LOST.load(Ordering::Relaxed)
+}
+
+pub fn run_error(e: transcribe_cpp::Error) -> String {
+    if e.kind() == transcribe_cpp::ErrorKind::Backend {
+        LOST.store(true, Ordering::Relaxed);
+    }
+    e.to_string()
+}
+
 static INIT: Once = Once::new();
 static CPU_ONLY: AtomicBool = AtomicBool::new(false);
 
@@ -282,7 +297,7 @@ impl Engine {
         for piece in pieces {
             let parts = if whole { vec![&piece[..]] } else { split_at_pauses(&piece, MAX_CHUNK_SECS * SAMPLE_RATE) };
             for p in parts {
-                let r = session.run(p, &opts).map_err(|e| e.to_string())?;
+                let r = session.run(p, &opts).map_err(run_error)?;
                 if take.detected.is_none() {
                     take.detected = r.language.clone();
                 }

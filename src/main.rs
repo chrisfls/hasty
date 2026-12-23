@@ -34,6 +34,9 @@ use config::Config;
 fn main() {
     util::init_allocator();
     util::quiet_alsa();
+    // `pkill -USR2 hasty` reaches every process of hasty, and only the tray,
+    // which sets its own handler, acts on it.
+    util::ignore_signals();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("settings") {
         let page = args.get(1).map(String::as_str);
@@ -76,10 +79,20 @@ fn main() {
         // Starting up in another process right now.
         return;
     }
-    let cfg = Config::load().unwrap_or_else(|e| {
-        log!("config error: {e}; using defaults");
-        Config::default()
-    });
+    Config::make_dir();
+    let (mut cfg, wrong) = Config::load_what_reads();
+    if let Some(e) = wrong {
+        log!("config error: {e}; using what reads of it");
+    }
+    if let Some(m) = catalog::instead_of_missing(&cfg) {
+        log!("{} is gone; using {m}", cfg.engine.model);
+        let old = cfg.clone();
+        cfg.engine.model = m;
+        if let Err(e) = cfg.save_over(&old) {
+            log!("cannot save config: {e}");
+        }
+    }
+    util::renew_autostart();
     log!("hasty {} starting", env!("CARGO_PKG_VERSION"));
     tray::run(cfg, launch);
 }

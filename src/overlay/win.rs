@@ -11,6 +11,7 @@ use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -64,6 +65,8 @@ pub fn create() {
         let style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         let hwnd = CreateWindowExW(style, w!("hasty-overlay"), w!("hasty"), WS_POPUP, 0, 0, 1, 1, None, None, Some(hinst.into()), None).expect("overlay window");
         HWND_.store(hwnd.0 as isize, Ordering::Relaxed);
+        // This window also hears that the computer woke or was unlocked.
+        let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
     }
 }
 
@@ -79,7 +82,7 @@ impl Pill {
             let _ = GetMonitorInfoW(m, &mut info);
             let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
         }
-        let dark = match crate::config::Config::load().unwrap_or_default().app.theme.as_str() {
+        let dark = match crate::config::Config::load_what_reads().0.app.theme.as_str() {
             "light" => false,
             "dark" => true,
             _ => !util::system_is_light(),
@@ -270,6 +273,17 @@ fn with_pill(f: impl FnOnce(&mut Option<Pill>)) -> LRESULT {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_POWERBROADCAST | WM_WTSSESSION_CHANGE => {
+            let back = if msg == WM_POWERBROADCAST {
+                [PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC].contains(&(wp.0 as u32))
+            } else {
+                [WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_UNLOCK].contains(&(wp.0 as u32))
+            };
+            if back {
+                crate::hotkey::reinstall();
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
         WM_STATE => with_pill(|pill| {
             let st = state();
             let _ = KillTimer(Some(hwnd), TIMER_NOTICE);

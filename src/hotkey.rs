@@ -27,7 +27,7 @@ use unix as platform;
 pub use keys::Capture;
 pub use platform::install;
 #[cfg(windows)]
-pub use win::on_hotkey;
+pub use win::{on_hotkey, reinstall, OURS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {

@@ -40,19 +40,16 @@ pub fn run_loop(mut app: App, rx: Receiver<Main>) {
     let mut msg = MSG::default();
     unsafe {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            if msg.hwnd.is_invalid() {
-                match msg.message {
-                    WM_WAKE => {
-                        if !drain(&mut app, &rx) {
-                            return;
-                        }
-                    }
-                    WM_HOTKEY => crate::hotkey::on_hotkey(msg.wParam.0),
-                    _ => {}
-                }
+            if msg.hwnd.is_invalid() && msg.message == WM_HOTKEY {
+                crate::hotkey::on_hotkey(msg.wParam.0);
             }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            // After any message: an open menu has a loop of its own, which
+            // throws WM_WAKE away.
+            if !drain(&mut app, &rx) {
+                return;
+            }
         }
     }
 }
