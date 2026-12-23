@@ -102,7 +102,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | Handy | hasty | Status | Notes |
 |---|---|---|---|
 | History limit | `history.limit` | ✅ | |
-| Recording retention | `history.keep_recordings` | ✅ | Handy's "Never" is `forever`; hasty adds `never`, which saves no recordings |
+| Recording retention | `history.keep_recordings` | ✅ | Handy's "Never" is `forever`; hasty adds `never`, which saves no recordings and shows in the panel only when `config.toml` has it |
 | Copy, delete, play, open folder | panel, `hasty history` | ✅ | |
 | Star an entry so it is never pruned | panel, `hasty history star` | ✅ | |
 | Retry a transcription | panel, `hasty history retry` | ✅ | Also of a dictation that failed |
@@ -115,7 +115,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | Log level | `app.log_level` | ✅ | |
 | Open log and data folders | panel, `hasty log path`, `hasty config path` | ✅ | |
 | Live log viewer | panel, `hasty log -f` | ✅ | |
-| Keyboard diagnostic | panel, `hasty diagnose` | 🟡 | Windows only. On Linux and macOS hasty registers its shortcuts with the system, with no hook to check |
+| Keyboard diagnostic | panel, `hasty diagnose` | 🟡 | Windows only; Handy shows it on macOS only. On Linux and macOS hasty registers its shortcuts with the system, with no hook to check |
 | Experimental features toggle | `app.experimental` | ✅ | |
 | Onboarding, and its preview | `app.onboarded`, `hasty settings welcome` | 🟡 | Suggests the system's languages, as in Handy. On macOS it does not walk you through the microphone and Accessibility permissions |
 | Portable mode | a `portable` file next to the executable | ✅ | Settings, history and models go in a `Data` folder beside it |

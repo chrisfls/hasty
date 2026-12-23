@@ -272,17 +272,17 @@ impl App {
     fn history_group(&mut self, ui: &mut egui::Ui) {
         let h = &mut self.cfg.history;
         let keep = trf("Keep latest {{count}}", &[("count", &h.limit.to_string())]);
+        let mut periods = vec![("forever", "Never"), ("preserve_limit", keep.as_str()), ("3d", "After 3 days"), ("2w", "After 2 weeks"), ("3m", "After 3 months")];
+        // Handy has no such choice, so it shows only when config.toml makes it.
+        if h.keep_recordings == "never" {
+            periods.push(("never", "Don't save recordings"));
+        }
         ui::card(ui, "History", |ui| {
             ui::row(ui, "History Limit", "Maximum number of history entries to keep", |ui| {
                 ui::number(ui, &mut h.limit, 0..=100_000, &tr("entries"));
             });
             ui::row(ui, "Auto-Delete Recordings", "Automatically delete old recordings to save space", |ui| {
-                ui::choice(
-                    ui,
-                    "keep",
-                    &mut h.keep_recordings,
-                    &[("never", "Don't save recordings"), ("forever", "Never"), ("preserve_limit", &keep), ("3d", "After 3 days"), ("2w", "After 2 weeks"), ("3m", "After 3 months")],
-                );
+                ui::choice(ui, "keep", &mut h.keep_recordings, &periods);
             });
         });
     }
