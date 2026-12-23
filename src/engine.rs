@@ -6,7 +6,8 @@ use std::sync::Once;
 use std::time::Instant;
 
 use transcribe_cpp::{
-    Backend, Feature, LangIdOptions, LangIdSession, Model, ModelOptions, RunOptions, Session, Stream, StreamOptions, VadSession,
+    Backend, Feature, LangIdOptions, LangIdSession, Model, ModelOptions, RunOptions, Session, Stream, StreamOptions, Task,
+    VadSession,
 };
 
 use crate::config::Config;
@@ -253,10 +254,12 @@ impl Engine {
             plan.decide(None, |_, _| Err(IdentifyError::Missing))
         };
         let session = self.session.as_mut().unwrap();
+        let (task, target_language) = translation(cfg.transcription.translate_to_english, info.translate, decision.language.as_deref());
         let opts = RunOptions {
+            task,
             language: decision.language.clone(),
+            target_language: target_language.clone(),
             vocabulary: cfg.transcription.custom_words.clone(),
-            target_language: (cfg.transcription.translate_to_english && info.translate).then(|| "en".to_string()),
             ..Default::default()
         };
         let whole = info.long_form || info.streaming || !cfg.transcription.chunk_long_audio;
@@ -279,9 +282,10 @@ impl Engine {
             }
         }
         let language = decision.language.clone().or(detected);
-        let text = finish_text(cfg, &text, language.as_deref());
+        let text = finish_text(cfg, &text, target_language.as_deref().or(language.as_deref()));
         let millis = t.elapsed().as_millis();
-        log!("transcribed {audio_secs:.1}s audio in {millis} ms (language {})", language.as_deref().unwrap_or("?"));
+        let translated = target_language.map(|t| format!(", translated to {t}")).unwrap_or_default();
+        log!("transcribed {audio_secs:.1}s audio in {millis} ms (language {}{translated})", language.as_deref().unwrap_or("?"));
         self.last_used = Instant::now();
         Ok(Output { text, language, language_source: decision.source.as_str() })
     }
@@ -313,6 +317,17 @@ impl Engine {
         drop(stream);
         self.last_used = Instant::now();
         Ok(r)
+    }
+}
+
+/// The task and target language of a run. The engine translates only under
+/// Task::Translate, and models reject English to English, so speech known to
+/// be English is transcribed.
+fn translation(to_english: bool, supported: bool, source: Option<&str>) -> (Task, Option<String>) {
+    if to_english && supported && source != Some("en") {
+        (Task::Translate, Some("en".to_string()))
+    } else {
+        (Task::Transcribe, None)
     }
 }
 
@@ -381,4 +396,20 @@ pub fn exe_dir() -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translates_only_other_languages_on_models_that_can() {
+        let to_english = (Task::Translate, Some("en".to_string()));
+        let as_spoken = (Task::Transcribe, None);
+        assert_eq!(translation(true, true, Some("pt")), to_english);
+        assert_eq!(translation(true, true, None), to_english);
+        assert_eq!(translation(true, true, Some("en")), as_spoken);
+        assert_eq!(translation(true, false, Some("pt")), as_spoken);
+        assert_eq!(translation(false, true, Some("pt")), as_spoken);
+    }
 }
