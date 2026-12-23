@@ -12,7 +12,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 
 | Handy | hasty | Status | Notes |
 |---|---|---|---|
-| Shortcuts (transcribe, post-process, cancel) | `hotkeys.*` | ✅ | Also a modifier alone, the left or right one only, `fn` and mouse buttons, through Handy's own key library. On Linux those need access to `/dev/input`, as in Handy |
+| Shortcuts (transcribe, post-process, cancel) | `hotkeys.*` | ✅ | Also a modifier alone, the left or right one only, `fn` and mouse buttons, through Handy's own key library. On Linux those need access to `/dev/input`, as in Handy. On macOS a password field silences them, which Handy warns about in its tray; the plain ones keep working |
 | Shortcut activation (hold / toggle / both) | `hotkeys.mode` | ✅ | |
 | Hold threshold | `hotkeys.hold_threshold_ms` | ✅ | Debug page, as in Handy |
 | Keyboard implementation | `hotkeys.implementation` | ✅ | On the Advanced page while experimental features are on, as in Handy. `hook`, `register_hotkey`, `none` |
@@ -79,7 +79,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 
 | Handy | hasty | Status | Notes |
 |---|---|---|---|
-| Paste method (all 6) | `output.paste_method` | 🟡 | macOS: Cmd+V goes to the V position of a QWERTY layout, and a password field that blocks other apps' keys is not reported |
+| Paste method (all 6) | `output.paste_method` | ✅ | |
 | External script | `output.script` | ✅ | |
 | Clipboard handling | `output.clipboard` | ✅ | |
 | Paste delays (before, after) | `output.paste_delay_ms`, `paste_delay_after_ms` | ✅ | |
@@ -92,7 +92,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | Handy | hasty | Status | Notes |
 |---|---|---|---|
 | Enabled | `post_process.enabled` | ✅ | |
-| Provider, base URL, API key, model | `post_process.providers` | 🟡 | hasty adds CLI and script providers. No presets for Apple Intelligence, Z.AI and AWS Bedrock, and no switch to turn a model's reasoning off |
+| Provider, base URL, API key, model | `post_process.providers` | 🟡 | hasty adds CLI and script providers. No Apple Intelligence, which needs a part written in Swift. Reasoning is turned off for the endpoints that Handy does it for |
 | Fetch the provider's model list | panel, `hasty provider models` | ✅ | |
 | Prompts (add, edit, delete, select) | `post_process.prompts`, `selected_prompt` | ✅ | |
 | Structured output | `structured_output` per provider | ✅ | |
@@ -132,7 +132,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 |---|---|---|---|
 | `--toggle-transcription`, `--toggle-post-process`, `--cancel` | same flags | ✅ | Start hasty when it is not running. hasty adds `--toggle-translate` |
 | `--start-hidden`, `--no-tray`, `--debug` | same flags | ✅ | |
-| `-f` benchmark, `--list-models`, `--list-devices` | same flags | 🟡 | `-f` cuts silence with the VAD when it is on, and exits with 1 on any error; Handy has a code for each |
+| `-f` benchmark, `--list-models`, `--list-devices` | same flags | ✅ | |
 
 hasty adds `hasty config`, `models`, `provider`, `prompt`, `history`, `log`, `status` and `diagnose`, and ships a Claude Code skill (`hasty skill install`) to set it up from the terminal.
 

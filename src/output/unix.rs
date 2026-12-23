@@ -34,12 +34,14 @@ fn chord(mods: &[Key], k: Key) -> Result<(), String> {
     })
 }
 
-/// The V key. On macOS a key code (kVK_ANSI_V), since enigo looks Unicode
-/// keys up through APIs that want the main thread.
-#[cfg(target_os = "macos")]
-const V: Key = Key::Other(9);
-#[cfg(not(target_os = "macos"))]
-const V: Key = Key::Unicode('v');
+/// The V key. On macOS a key code, since enigo looks Unicode keys up through
+/// APIs that want the main thread.
+fn v() -> Key {
+    #[cfg(target_os = "macos")]
+    return Key::Other(super::mac::v_key());
+    #[cfg(not(target_os = "macos"))]
+    Key::Unicode('v')
+}
 
 /// Ctrl on Linux, Cmd on macOS: the shortcut modifier.
 #[cfg(target_os = "macos")]
@@ -55,8 +57,8 @@ pub fn paste_chord(method: &str) -> Result<(), String> {
     match method {
         #[cfg(target_os = "linux")]
         "shift_insert" => chord(&[Key::Shift], Key::Insert),
-        "ctrl_shift_v" => chord(&[PRIMARY_MOD, Key::Shift], V),
-        _ => chord(&[PRIMARY_MOD], V),
+        "ctrl_shift_v" => chord(&[PRIMARY_MOD, Key::Shift], v()),
+        _ => chord(&[PRIMARY_MOD], v()),
     }
 }
 

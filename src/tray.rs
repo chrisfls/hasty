@@ -172,7 +172,11 @@ impl App {
                 }
                 hotkey::sync_registered(busy());
             }
-            Main::Busy => hotkey::sync_registered(busy()),
+            Main::Busy => {
+                #[cfg(target_os = "macos")]
+                crate::output::mac::read_layout();
+                hotkey::sync_registered(busy());
+            }
             Main::Menu(id) => {
                 if id == "quit" {
                     return false;

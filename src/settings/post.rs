@@ -9,7 +9,7 @@ use eframe::egui::{self, vec2, Align, Align2, Color32, CornerRadius, FontId, Lay
 use super::icons::{self, Icon};
 use super::ui::{self, tr, trf, Weight, ACCENT, CTRL_W, DANGER, GOOD};
 use super::App;
-use crate::config::{Prompt, Provider};
+use crate::config::{Config, Prompt, Provider};
 
 const TILE_H: f32 = 64.0;
 const TILE_MIN_W: f32 = 150.0;
@@ -191,12 +191,14 @@ impl App {
 
     fn providers_card(&mut self, ui: &mut egui::Ui) {
         let mut pick = None;
-        let mut add = false;
+        let mut add: Option<Provider> = None;
         ui::card(ui, "Provider", |ui| {
             ui.add_space(8.0);
             ui::note(ui, "Runs the selected prompt on each transcript. Command providers run a program on this computer; the others call an API.");
             ui.add_space(6.0);
             let pp = &self.cfg.post_process;
+            // Those a config from an older version, or a deletion, lacks.
+            let missing: Vec<Provider> = Config::default().post_process.providers.into_iter().filter(|d| d.kind != "command" && !pp.providers.iter().any(|p| p.base_url == d.base_url)).collect();
             let w = ui.available_width();
             let cols = ((w + 8.0) / (TILE_MIN_W + 8.0)).floor().max(1.0) as usize;
             let tile_w = (w - 8.0 * (cols as f32 - 1.0)) / cols as f32;
@@ -222,7 +224,18 @@ impl App {
                                         pick = Some(i);
                                     }
                                 }
-                                None => add |= add_tile(ui, tile_w),
+                                None => {
+                                    egui::Popup::menu(&add_tile(ui, tile_w)).show(|ui| {
+                                        for p in &missing {
+                                            if ui.button(&p.name).clicked() {
+                                                add = Some(p.clone());
+                                            }
+                                        }
+                                        if ui.button(tr("Custom")).clicked() {
+                                            add = Some(Provider { name: tr("Custom"), kind: "openai".into(), base_url: "https://api.openai.com/v1".into(), ..Default::default() }); // no-tr
+                                        }
+                                    });
+                                }
                             }
                         }
                     });
@@ -233,15 +246,16 @@ impl App {
         if let Some(i) = pick {
             self.select_provider(i);
         }
-        if add {
+        if let Some(mut new) = add {
             let pp = &mut self.cfg.post_process;
-            let mut name = tr("Custom");
+            let mut name = new.name.clone();
             let mut k = 2;
             while pp.providers.iter().any(|p| p.name == name) {
-                name = format!("{} {k}", tr("Custom"));
+                name = format!("{} {k}", new.name);
                 k += 1;
             }
-            pp.providers.push(Provider { name, kind: "openai".into(), base_url: "https://api.openai.com/v1".into(), ..Default::default() }); // no-tr
+            new.name = name;
+            pp.providers.push(new);
             let i = pp.providers.len() - 1;
             self.select_provider(i);
         }
@@ -697,7 +711,7 @@ fn elide(ui: &egui::Ui, text: &str, font: FontId, color: Color32, max_w: f32) ->
     Some(ui.painter().layout_job(job))
 }
 
-fn add_tile(ui: &mut egui::Ui, w: f32) -> bool {
+fn add_tile(ui: &mut egui::Ui, w: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(w, TILE_H), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let pl = ui::p(ui);
@@ -706,7 +720,7 @@ fn add_tile(ui: &mut egui::Ui, w: f32) -> bool {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Add provider")));
     ui.painter().rect_stroke(rect.shrink(0.5), CornerRadius::same(9), Stroke::new(1.0, c.gamma_multiply(0.7)), egui::StrokeKind::Inside);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, format!("+ {}", tr("Add provider")), FontId::proportional(13.0), c);
-    resp.clicked()
+    resp
 }
 
 /// The result side of "Try it": a spinner, the text (selectable), or the error.

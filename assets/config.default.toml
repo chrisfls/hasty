@@ -184,6 +184,14 @@ api_key = ""
 structured_output = true   # ask for JSON {"transcription": ...}
 
 [[post_process.providers]]
+name = "Z.AI"
+kind = "openai"
+base_url = "https://api.z.ai/api/paas/v4"
+model = ""
+api_key = ""
+structured_output = true   # ask for JSON {"transcription": ...}
+
+[[post_process.providers]]
 name = "OpenRouter"
 kind = "openai"
 base_url = "https://openrouter.ai/api/v1"
@@ -202,6 +210,14 @@ api_key = ""
 name = "Cerebras"
 kind = "openai"
 base_url = "https://api.cerebras.ai/v1"
+model = ""
+api_key = ""
+structured_output = true   # ask for JSON {"transcription": ...}
+
+[[post_process.providers]]
+name = "AWS Bedrock (Mantle)"
+kind = "openai"
+base_url = "https://bedrock-mantle.us-east-1.api.aws/v1"
 model = ""
 api_key = ""
 structured_output = true   # ask for JSON {"transcription": ...}

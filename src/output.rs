@@ -18,6 +18,8 @@ use win as platform;
 mod unix;
 #[cfg(unix)]
 use unix as platform;
+#[cfg(target_os = "macos")]
+pub mod mac;
 
 pub use platform::target_is_elevated;
 #[cfg(target_os = "linux")]

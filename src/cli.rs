@@ -138,7 +138,15 @@ fn dispatch(a: &Args) -> Result<i32, String> {
         }
     }
     if let Some(f) = a.opt("-f").or(a.opt("--transcribe-file")) {
-        return transcribe(a, Path::new(f), true);
+        // As in Handy: 2 when what was asked for can't be used, 1 when the
+        // run itself fails.
+        return match prepare(a, Path::new(f), true) {
+            Ok(p) => transcribe(a, p, true),
+            Err(e) => {
+                eprintln!("error: {e}");
+                Ok(2)
+            }
+        };
     }
     if a.flag("--quit") {
         return remote(ipc::Command::Quit);
@@ -169,7 +177,7 @@ fn dispatch(a: &Args) -> Result<i32, String> {
         }
         "update" if a.flag("--install") => install_update(a.flag("--force")).map(|_| 0),
         "update" => check_update().map(|_| 0),
-        "transcribe" => transcribe(a, Path::new(a.need(1, "the audio file")?), false),
+        "transcribe" => transcribe(a, prepare(a, Path::new(a.need(1, "the audio file")?), false)?, false),
         "models" => models(a),
         "download" => models_download(a.need(1, "a model id")?).map(|_| 0),
         "devices" => {
@@ -279,8 +287,16 @@ fn install_update(force: bool) -> Result<(), String> {
 
 // ---- transcription ---------------------------------------------------------
 
-fn transcribe(a: &Args, file: &Path, handy_format: bool) -> Result<i32, String> {
+/// What `hasty transcribe` runs with: the settings, the name of the device
+/// asked for and the audio.
+type Prepared = (Config, String, Vec<f32>);
+
+fn prepare(a: &Args, file: &Path, benchmark: bool) -> Result<Prepared, String> {
     let mut cfg = Config::load().unwrap_or_default();
+    if benchmark {
+        // The whole file, so that runs compare with each other and with Handy.
+        cfg.transcription.vad = false;
+    }
     if a.flag("--translate") {
         cfg = cfg.translating();
     }
@@ -304,10 +320,14 @@ fn transcribe(a: &Args, file: &Path, handy_format: bool) -> Result<i32, String> 
         return Err("no model selected (pass --model or run `hasty models use <id>`)".into());
     }
     let pcm = decode::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-    let audio_secs = pcm.len() as f64 / engine::SAMPLE_RATE as f64;
     if !cfg.model_path().exists() {
         return Err(format!("model not found: {} (download one with `hasty models download <id>`)", cfg.model_path().display()));
     }
+    Ok((cfg, requested_device, pcm))
+}
+
+fn transcribe(a: &Args, (cfg, requested_device, pcm): Prepared, handy_format: bool) -> Result<i32, String> {
+    let audio_secs = pcm.len() as f64 / engine::SAMPLE_RATE as f64;
     let runs = a.num("--repeat")?.unwrap_or(1).max(1);
     let mut eng = Remote::new(cfg.model_path());
     let (mut load_ms, mut backend) = (0, String::new());
