@@ -6,6 +6,7 @@
 
 mod advanced;
 mod debug;
+mod experimental;
 mod general;
 mod history;
 mod models;
@@ -39,12 +40,14 @@ enum Page {
     History,
     Debug,
     About,
+    /// hasty's own features, in the nav while Experimental Features is on.
+    Experimental,
     /// The first-run welcome; not in the nav.
     Welcome,
 }
 
 /// (page, icon, label, key for `hasty settings <key>`).
-const PAGES: [(Page, &str, &str, &str); 7] = [
+const PAGES: [(Page, &str, &str, &str); 8] = [
     (Page::General, "⚙", "General", "general"),
     (Page::Models, "📦", "Models", "models"),
     (Page::Advanced, "🔧", "Advanced", "advanced"),
@@ -52,6 +55,7 @@ const PAGES: [(Page, &str, &str, &str); 7] = [
     (Page::History, "🕘", "History", "history"),
     (Page::Debug, "🐛", "Debug", "debug"),
     (Page::About, "ℹ", "About", "about"),
+    (Page::Experimental, "⚗", "Experimental", "experimental"),
 ];
 
 /// Older page keys, still accepted on the command line.
@@ -462,6 +466,7 @@ impl App {
             Page::History => self.page_history(ui),
             Page::Debug => self.page_debug(ui),
             Page::About => self.page_about(ui),
+            Page::Experimental => self.page_experimental(ui),
             Page::Welcome => self.page_welcome(ui),
         }
     }
@@ -540,6 +545,9 @@ impl eframe::App for App {
                 ui.add_space(16.0);
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for (page, icon, name, _) in PAGES {
+                    if page == Page::Experimental && !self.cfg.app.experimental && self.page != page {
+                        continue;
+                    }
                     if nav_item(ui, self.page == page, icon, &tr(name)) {
                         self.page = page;
                         self.capturing = None;

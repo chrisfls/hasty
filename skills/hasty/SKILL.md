@@ -136,7 +136,8 @@ hasty settings models          # open the settings panel on a page
 ```
 
 Pages: `general`, `models`, `advanced`, `post`, `history`, `debug`, `about`,
-and `welcome` (the first-run screen).
+`experimental` (hasty's own features, such as the translate shortcut) and
+`welcome` (the first-run screen).
 
 ## When dictation misbehaves
 

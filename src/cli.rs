@@ -1034,7 +1034,8 @@ Run
   hasty [--start-hidden] [--no-tray] [--debug]   start in the tray
   hasty start | quit | status [--json]
   hasty settings [page]          open the settings panel
-                                 (general models advanced post history debug about welcome)
+                                 (general models advanced post history debug about
+                                 experimental welcome)
   hasty diagnose [--secs <n>] [--json]   Windows: Handy's keyboard diagnostic, do key events reach hasty?
 
 Control the running hasty (Handy's flags)

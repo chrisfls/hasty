@@ -395,7 +395,7 @@ fn transcribe_and_paste(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>
     let pcm = mic.as_ref().map(|m| m.take()).unwrap_or_default();
     sync_mic(cfg, mic, false);
     stopped(cfg);
-    crate::debug!("take: {:.2}s, streamed: {}, post-process: {:?}", pcm.len() as f32 / engine::SAMPLE_RATE as f32, streamed.is_some(), a.action);
+    crate::debug!("take: {:.2}s, streamed: {}, {:?}", pcm.len() as f32 / engine::SAMPLE_RATE as f32, streamed.is_some(), a.action);
     let show = overlay_on(cfg);
     let post = a.action == Action::PostProcess && cfg.post_process.enabled;
     let raw = match streamed {
