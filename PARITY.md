@@ -165,7 +165,7 @@ Behaviour that differs:
 - On X11 the pill stays out of the window manager's hands, so that it never takes the focus from the program you dictate into.
 - Quitting during a dictation leaves its recording in the history, to be transcribed later, and pastes nothing.
 - Notices, such as "Failed to Paste Text", go away after a few seconds. Handy keeps some until you close them. The panel shows its last error above the page until you close it; Handy lists each one.
-- Retry and Transcribe File, when started from the panel, load the model in the panel's own engine, beside the one that dictation uses.
+- Retry and Transcribe File, when started from the panel, run in a process of their own, which loads the model again beside the one that dictation uses.
 - History writes the date of older entries as `2026-01-31`; Handy writes it as the language does.
 
 Handy has no match for the translate shortcut, `hotkeys.transcribe_translate`, and its own model, `engine.translate_model`. hasty's own features stay out of Handy's pages: they have an Experimental page, in the sidebar while `app.experimental` is on.
