@@ -106,11 +106,40 @@ pub fn wanted_device(a: &crate::config::Audio) -> String {
     }
 }
 
+/// Why the microphone did not open.
+#[derive(Debug)]
+pub enum OpenError {
+    NoDevice,
+    /// The system keeps hasty from it.
+    Denied,
+    Other(String),
+}
+
+impl From<cpal::Error> for OpenError {
+    fn from(e: cpal::Error) -> Self {
+        match e.kind() {
+            cpal::ErrorKind::PermissionDenied => OpenError::Denied,
+            cpal::ErrorKind::DeviceNotAvailable => OpenError::NoDevice,
+            _ => OpenError::Other(e.to_string()),
+        }
+    }
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OpenError::NoDevice => f.write_str("no microphone"),
+            OpenError::Denied => f.write_str("access denied"),
+            OpenError::Other(e) => f.write_str(e),
+        }
+    }
+}
+
 /// Opens `device_name`; `channel` 0 averages every channel, n records
 /// channel n only.
-pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
-    let device = find_input(device_name).ok_or("no microphone")?;
-    let config = device.default_input_config().map_err(|e| e.to_string())?;
+pub fn open(device_name: &str, channel: u16) -> Result<Mic, OpenError> {
+    let device = find_input(device_name).ok_or(OpenError::NoDevice)?;
+    let config = device.default_input_config().map_err(OpenError::from)?;
     let rate = config.sample_rate();
     let channels = config.channels() as usize;
     let only = match channel as usize {
@@ -154,7 +183,7 @@ pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
         ($t:ty, $cfg:expr) => {{
             let push = push.clone();
             let data = move |d: &[$t], _: &_| push(&mut d.chunks(channels).map(|f| mix(f, only, cpal::Sample::to_float_sample)));
-            device.build_input_stream($cfg, data, err.clone(), None).map_err(|e| e.to_string())
+            device.build_input_stream($cfg, data, err.clone(), None).map_err(OpenError::from)
         }};
     }
     let build = |cfg: cpal::StreamConfig| match config.sample_format() {
@@ -162,7 +191,7 @@ pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
         cpal::SampleFormat::I32 => build!(i32, cfg),
         cpal::SampleFormat::I24 => build!(cpal::I24, cfg),
         cpal::SampleFormat::I16 => build!(i16, cfg),
-        f => Err(format!("unsupported sample format {f:?}")),
+        f => Err(OpenError::Other(format!("unsupported sample format {f:?}"))),
     };
     // cpal's default on ALSA is two short periods, which can overrun and lose
     // words while the model loads. Dictation can wait 100 ms, on the devices
@@ -172,7 +201,7 @@ pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
         .or_else(|_| build(config.config()))?;
     #[cfg(not(target_os = "linux"))]
     let stream = build(config.config())?;
-    stream.play().map_err(|e| e.to_string())?;
+    stream.play().map_err(OpenError::from)?;
     let name = name_of(&device).unwrap_or_default();
     Ok(Mic { _stream: stream, buf, armed, failed, rate, device: device_name.to_string(), channel, name, headset: Mutex::new(None) })
 }
@@ -228,15 +257,14 @@ impl Mic {
         }
     }
 
-    /// Stops collecting and returns 16 kHz mono PCM.
-    pub fn take(&self) -> Vec<f32> {
+    /// Stops collecting and drops the audio; `since` returns it before.
+    pub fn stop(&self) {
         self.armed.store(false, Ordering::Relaxed);
         if self.headset.lock().unwrap().take().is_some() {
             crate::log!("released the headset");
         }
         LEVEL.store(0, Ordering::Relaxed);
-        let pcm = std::mem::take(&mut *self.buf.lock().unwrap());
-        resample(&pcm, self.rate as usize, SAMPLE_RATE)
+        self.buf.lock().unwrap().clear();
     }
 }
 

@@ -130,6 +130,7 @@ hasty log -n 80                 # the app log; -f follows it
 ```sh
 hasty --toggle-transcription   # start or finish a take; starts hasty if it is not running
 hasty --toggle-post-process
+hasty --toggle-translate
 hasty --cancel
 hasty start | quit
 hasty settings models          # open the settings panel on a page

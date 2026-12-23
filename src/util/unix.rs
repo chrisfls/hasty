@@ -99,3 +99,29 @@ pub fn open_microphone_settings() {
     #[cfg(target_os = "macos")]
     crate::update::open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone");
 }
+
+/// The real stdout, for the engine's frames; from here on whatever native
+/// code prints goes to stderr.
+pub fn take_stdout() -> std::io::Result<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    unsafe {
+        let fd = libc::dup(libc::STDOUT_FILENO);
+        if fd < 0 || libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO) < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(std::fs::File::from_raw_fd(fd))
+    }
+}
+
+/// `pkill -USR2 hasty` reaches the engine too; only the tray acts on it.
+pub fn ignore_signals() {
+    unsafe {
+        libc::signal(libc::SIGUSR1, libc::SIG_IGN);
+        libc::signal(libc::SIGUSR2, libc::SIG_IGN);
+    }
+}
+
+/// Ends the process at once, with no destructors.
+pub fn exit_now(code: i32) -> ! {
+    unsafe { libc::_exit(code) }
+}

@@ -20,6 +20,7 @@ mod overlay;
 #[cfg(any(windows, target_os = "macos"))]
 mod paste_tx;
 mod postprocess;
+mod remote;
 mod settings;
 mod sound;
 mod text;
@@ -43,6 +44,9 @@ fn main() {
         }
         settings::run(page);
         return;
+    }
+    if args.first().map(String::as_str) == Some("engine") {
+        std::process::exit(remote::serve(args.iter().any(|a| a == "--cpu")));
     }
     #[cfg(unix)]
     if args.first().map(String::as_str) == Some("overlay") {

@@ -190,8 +190,8 @@ pub fn run(cfg: Config, launch: Launch) {
     let _ = MAIN_TX.set(Mutex::new(mtx));
 
     let (tx, rx) = mpsc::channel::<Msg>();
-    let wcfg = cfg.clone();
-    let worker = std::thread::Builder::new().name("worker".into()).spawn(move || worker::run(wcfg, rx)).unwrap();
+    let (wcfg, back) = (cfg.clone(), tx.clone());
+    let worker = std::thread::Builder::new().name("worker".into()).spawn(move || worker::run(wcfg, back, rx)).unwrap();
     let stop_tx = tx.clone();
 
     let (ktx, krx) = mpsc::channel();

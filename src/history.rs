@@ -15,6 +15,8 @@ pub struct Entry {
     pub time: String,
     /// Empty when the transcription failed; the recording can be retried.
     pub text: String,
+    /// The transcript before post-processing changed it.
+    pub raw: Option<String>,
     /// Dictated with the post-processing shortcut, so a retry runs it again.
     pub post: bool,
     /// Dictated with the translate shortcut, so a retry translates again.
@@ -72,6 +74,7 @@ impl Entry {
         Some(Entry {
             time: time.to_string(),
             text: unescape(text),
+            raw: meta["raw"].as_str().map(String::from),
             post: meta["post"].as_bool().unwrap_or(false),
             translate: meta["translate"].as_bool().unwrap_or(false),
             file: meta["file"].as_str().map(String::from),
@@ -80,6 +83,9 @@ impl Entry {
 
     fn line(&self) -> String {
         let mut meta = serde_json::Map::new();
+        if let Some(r) = &self.raw {
+            meta.insert("raw".into(), r.as_str().into());
+        }
         if self.post {
             meta.insert("post".into(), true.into());
         }
@@ -109,13 +115,26 @@ pub fn entries() -> Vec<Entry> {
 /// Applies `f` to the entries on disk. Leaves the file alone when it cannot
 /// be read, so a passing error never empties the history.
 fn edit(f: impl FnOnce(&mut Vec<Entry>)) {
+    // The settings panel and the command line edit it too.
+    let _lock = lock();
     let r = read().and_then(|mut e| {
         f(&mut e);
-        std::fs::write(path(), e.iter().map(Entry::line).collect::<String>())
+        // Whole or not at all, whatever happens meanwhile.
+        let new = path().with_extension("new");
+        std::fs::write(&new, e.iter().map(Entry::line).collect::<String>())?;
+        std::fs::rename(&new, path())
     });
     if let Err(e) = r {
         crate::log!("cannot update the history: {e}");
     }
+}
+
+/// Holds other hasty processes off the history until dropped.
+fn lock() -> Option<std::fs::File> {
+    let _ = std::fs::create_dir_all(Config::dir());
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path().with_extension("lock")).ok()?;
+    f.lock().ok()?;
+    Some(f)
 }
 
 /// Replaces the text of the entry stamped `time`.
@@ -123,6 +142,7 @@ pub fn set_text(time: &str, text: &str) {
     edit(|e| {
         if let Some(x) = e.iter_mut().find(|x| x.time == time) {
             x.text = text.to_string();
+            x.raw = None;
         }
     });
 }
@@ -209,19 +229,49 @@ fn remove_wav(time: &str) {
     }
 }
 
-/// Adds a dictation made with `action`. An empty `text` is one whose
-/// transcription failed, which is worth an entry only when its recording is
-/// kept.
-pub fn push(h: &History, text: &str, pcm: &[f32], action: Action) {
-    let keep = h.keep_recordings != "never" && !pcm.is_empty();
-    if off(h) || (text.is_empty() && !keep) {
-        return;
+/// Adds a recorded dictation before its transcript is known, when recordings
+/// are kept, and returns the time that names it. An entry left without text
+/// is one whose transcription failed; its recording can be retried.
+pub fn begin(h: &History, pcm: &[f32], action: Action) -> Option<String> {
+    if off(h) || h.keep_recordings == "never" || pcm.is_empty() {
+        return None;
     }
-    let time = crate::util::now_string();
-    if keep {
-        save_wav(&time, pcm);
+    // The time names the entry, so no two may share a second.
+    let taken = entries().into_iter().next().map(|e| e.time);
+    let mut time = crate::util::now_string();
+    while taken.as_ref() == Some(&time) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        time = crate::util::now_string();
     }
-    add(h, Entry { time, text: text.to_string(), post: action == Action::PostProcess, translate: action == Action::Translate, file: None });
+    save_wav(&time, pcm);
+    add(h, dictation(&time, "", None, action));
+    Some(time)
+}
+
+/// Gives the dictation begun as `time` its text, and the transcript it was
+/// made from when post-processing changed it. Adds one when none was begun.
+pub fn finish(h: &History, time: Option<&str>, text: &str, raw: Option<&String>, action: Action) {
+    match time {
+        Some(time) => edit(|e| {
+            if let Some(x) = e.iter_mut().find(|x| x.time == time) {
+                x.text = text.to_string();
+                x.raw = raw.cloned();
+            }
+        }),
+        None if !off(h) => add(h, dictation(&crate::util::now_string(), text, raw, action)),
+        None => {}
+    }
+}
+
+fn dictation(time: &str, text: &str, raw: Option<&String>, action: Action) -> Entry {
+    Entry {
+        time: time.to_string(),
+        text: text.to_string(),
+        raw: raw.cloned(),
+        post: action == Action::PostProcess,
+        translate: action == Action::Translate,
+        file: None,
+    }
 }
 
 /// Adds the transcript of an audio file, which only you delete.
@@ -345,7 +395,7 @@ mod tests {
 
     #[test]
     fn lines_round_trip() {
-        let e = Entry { time: "t".into(), text: "a\tb\n\\c {}".into(), post: true, translate: true, file: Some("x \"y\".m4a".into()) };
+        let e = Entry { time: "t".into(), text: "a\tb\n\\c {}".into(), raw: Some("a\tb".into()), post: true, translate: true, file: Some("x \"y\".m4a".into()) };
         assert_eq!(Entry::parse(e.line().trim_end_matches('\n')), Some(e));
         // Written by 0.2.0, which kept tabs as they were.
         assert_eq!(Entry::parse("t\ta\tb").unwrap().text, "a\tb");

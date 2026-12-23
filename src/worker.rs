@@ -1,49 +1,61 @@
-//! The one thread that records, transcribes and pastes. Owns the model.
+//! Takes: a recorder thread turns shortcut events into recordings, and a
+//! transcriber thread turns those into pasted text, one at a time and in
+//! order. The next take can start while the last one is still transcribed.
 
 use std::borrow::Cow;
-use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::audio::{self, Mic};
 use crate::config::Config;
-use crate::engine::{self, Engine};
+use crate::engine::{Output, SAMPLE_RATE};
 use crate::hotkey::{Action, KeyEvent, RECORDING};
 use crate::overlay::{self, State};
+use crate::remote::{Error, Event, Remote};
 use crate::{history, log, mute, output, postprocess, sound};
 
-/// Set when hasty quits: the worker drops the model and the microphone and
-/// returns. Metal asserts at exit while a model is still loaded.
-static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set on quit: the recorder ends at its next message.
+static STOP: AtomicBool = AtomicBool::new(false);
+/// A take is being recorded.
+static LIVE: AtomicBool = AtomicBool::new(false);
+/// Takes recorded but not yet pasted.
+static WAITING: AtomicUsize = AtomicUsize::new(0);
+/// The user holds a shortcut with modifiers, which would mix into a paste.
+static HELD_MODIFIERS: AtomicBool = AtomicBool::new(false);
+/// The cancel flag of the take being transcribed.
+static CURRENT: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
-pub fn stop(tx: &std::sync::mpsc::Sender<Msg>) {
-    STOP.store(true, std::sync::atomic::Ordering::SeqCst);
-    // Wakes the worker up.
+/// How often a recording hands its new audio to the engine.
+const FEED_EVERY: Duration = Duration::from_millis(100);
+/// A press this soon after a release, or after the last press, is a bouncing
+/// switch, as foot pedals have.
+const BOUNCE: Duration = Duration::from_millis(30);
+/// A take with no words shorter than this was an accidental press.
+const WORTH_KEEPING: usize = SAMPLE_RATE;
+
+pub fn stop(tx: &Sender<Msg>) {
+    STOP.store(true, Ordering::SeqCst);
+    // Wakes the recorder up.
     let _ = tx.send(Msg::UnloadNow);
 }
 
 fn stopping() -> bool {
-    STOP.load(std::sync::atomic::Ordering::SeqCst)
+    STOP.load(Ordering::SeqCst)
 }
 
-/// Stops the work on the current take from any thread: a running
-/// transcription ends early, a post-processing command is killed, and
-/// nothing is pasted. While recording, the Cancel event does the rest.
-pub fn abort() {
-    engine::cancel_token().cancel();
-    if matches!(overlay::state(), State::Transcribing | State::PostProcessing | State::LoadingModel) {
-        overlay::set(State::Hidden);
-    }
-}
-
+/// Whether the take being transcribed was cancelled.
 pub fn aborted() -> bool {
-    engine::cancel_token().is_cancelled()
+    CURRENT.lock().unwrap().as_ref().is_some_and(|c| c.load(Ordering::SeqCst))
 }
 
 pub enum Msg {
     Key(KeyEvent),
     Reload(Config),
     UnloadNow,
+    /// From the transcriber: take n cannot go on, so stop recording it.
+    Refused(usize),
 }
 
 struct Active {
@@ -53,18 +65,54 @@ struct Active {
     latched: bool,
 }
 
+/// The recording side of the take under way.
+struct Recording {
+    n: usize,
+    audio: Sender<Audio>,
+    cancelled: Arc<AtomicBool>,
+    /// 16 kHz samples handed over so far.
+    pos: usize,
+    /// The settings it started with.
+    cfg: Config,
+}
+
+enum Audio {
+    Chunk(Vec<f32>),
+    End,
+}
+
+/// What the recorder asks of the transcriber.
+enum Work {
+    Take(Job),
+    Reload(Box<Config>),
+    Unload,
+}
+
+struct Job {
+    n: usize,
+    cfg: Config,
+    action: Action,
+    audio: Receiver<Audio>,
+    cancelled: Arc<AtomicBool>,
+}
+
 /// What a key event asks of the recording.
 enum Step {
     Nothing,
     Start(Action, Instant, bool),
     Finish,
+    /// Drops the recording.
     Cancel,
+    /// Drops the takes that are not pasted yet.
+    CancelWork,
 }
 
 fn step(cfg: &Config, active: &mut Option<Active>, ev: KeyEvent) -> Step {
     match (ev, active.as_mut()) {
         (KeyEvent::Cancel, Some(_)) => Step::Cancel,
-        (KeyEvent::Cancel, None) => Step::Nothing,
+        (KeyEvent::Cancel, None) => Step::CancelWork,
+        (KeyEvent::Unplugged, Some(_)) => Step::Finish,
+        (KeyEvent::Unplugged, None) => Step::Nothing,
         (KeyEvent::Down(action, at), None) => Step::Start(action, at, cfg.hotkeys.mode == "toggle"),
         (KeyEvent::Down(..), Some(a)) if a.latched => Step::Finish,
         (KeyEvent::Down(..), Some(_)) => Step::Nothing,
@@ -86,82 +134,185 @@ fn step(cfg: &Config, active: &mut Option<Active>, ev: KeyEvent) -> Step {
     }
 }
 
-pub fn run(mut cfg: Config, rx: Receiver<Msg>) {
-    let mut engine = Engine::new();
+/// Drops the presses and releases of a bouncing switch.
+#[derive(Default)]
+struct Bounce {
+    pressed: Option<Instant>,
+    /// A release waits here until it proves real.
+    release: Option<Instant>,
+}
+
+impl Bounce {
+    fn filter(&mut self, ev: KeyEvent) -> Option<KeyEvent> {
+        match ev {
+            KeyEvent::Down(_, at) => {
+                let near = |t: Option<Instant>| t.is_some_and(|t| at.saturating_duration_since(t) < BOUNCE);
+                if near(self.release.take()) || near(self.pressed) {
+                    return None;
+                }
+                self.pressed = Some(at);
+                Some(ev)
+            }
+            KeyEvent::Up(at) => {
+                self.release = Some(at);
+                None
+            }
+            ev => Some(ev),
+        }
+    }
+
+    /// The release that has proven real by `now`.
+    fn due(&mut self, now: Instant) -> Option<KeyEvent> {
+        self.release.take_if(|t| now.saturating_duration_since(*t) >= BOUNCE).map(KeyEvent::Up)
+    }
+
+    fn wait(&self, now: Instant) -> Option<Duration> {
+        self.release.map(|t| BOUNCE.saturating_sub(now.saturating_duration_since(t)))
+    }
+}
+
+/// Tells the cancel key, the tray and the pill what goes on.
+fn sync_state() {
+    let live = LIVE.load(Ordering::SeqCst);
+    let busy = live || WAITING.load(Ordering::SeqCst) > 0;
+    RECORDING.store(busy, Ordering::Relaxed);
+    crate::tray::set_busy(busy);
+    if !busy && overlay::state() != State::Notice {
+        overlay::set(State::Hidden);
+    }
+}
+
+/// Shows what the transcriber does, unless a newer take is being recorded.
+fn show(cfg: &Config, state: State) {
+    if overlay_on(cfg) && !LIVE.load(Ordering::SeqCst) {
+        overlay::set(state);
+    }
+}
+
+pub fn run(mut cfg: Config, tx: Sender<Msg>, rx: Receiver<Msg>) {
+    let (work, jobs) = mpsc::channel::<Work>();
+    let first = cfg.clone();
+    std::thread::Builder::new().name("transcriber".into()).spawn(move || transcriber(first, jobs, tx)).unwrap();
     let mut active: Option<Active> = None;
+    let mut rec: Option<Recording> = None;
+    let mut bounce = Bounce::default();
+    // The cancel flags of the takes the transcriber still has.
+    let mut flags: Vec<Arc<AtomicBool>> = Vec::new();
     // Open only while recording, unless audio.always_on.
     let mut mic: Option<Mic> = None;
-    sync_mic(&cfg, &mut mic, false);
+    let _ = sync_mic(&cfg, &mut mic, false);
     let mut last_take = Instant::now();
+    let mut n = 0;
     loop {
         if stopping() {
-            engine.unload();
             return;
         }
-        let msg = match rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(m) => m,
+        let mut wait = if active.is_some() { FEED_EVERY } else { Duration::from_secs(5) };
+        if let Some(w) = bounce.wait(Instant::now()) {
+            wait = wait.min(w);
+        }
+        let ev = match rx.recv_timeout(wait) {
+            Ok(Msg::Key(ev)) => bounce.filter(ev),
+            Ok(Msg::Reload(c)) => {
+                overlay::set_position(c.feedback.overlay_position == "bottom");
+                let _ = work.send(Work::Reload(Box::new(c.clone())));
+                cfg = c;
+                if active.is_none() {
+                    let _ = sync_mic(&cfg, &mut mic, false);
+                }
+                None
+            }
+            Ok(Msg::UnloadNow) => {
+                let _ = work.send(Work::Unload);
+                None
+            }
+            Ok(Msg::Refused(take)) => rec.as_ref().is_some_and(|r| r.n == take).then_some(KeyEvent::Cancel),
             Err(RecvTimeoutError::Timeout) => {
                 if active.is_none() && mic.is_some() && !cfg.audio.always_on && last_take.elapsed() >= KEEP_OPEN {
                     mic = None;
                 }
-                let idle = cfg.unload_after_secs();
-                if idle.is_some_and(|i| active.is_none() && engine.is_loaded() && engine.last_used.elapsed().as_secs() >= i) {
-                    engine.unload();
-                }
-                continue;
+                None
             }
             Err(RecvTimeoutError::Disconnected) => return,
         };
-        let ev = match msg {
-            Msg::Reload(c) => {
-                reload(&mut cfg, c, &mut engine);
-                if active.is_none() {
-                    sync_mic(&cfg, &mut mic, false);
-                }
-                continue;
+        if let (Some(r), Some(m)) = (&mut rec, &mic) {
+            feed(r, m, false);
+            // A notice of the take before covers the pill for a while.
+            if overlay_on(&r.cfg) && overlay::state() == State::Hidden {
+                overlay::set(State::Recording);
             }
-            Msg::UnloadNow => {
-                engine.unload();
-                continue;
-            }
-            Msg::Key(ev) => ev,
-        };
+        }
+        // An unplugged microphone ends the take; what it heard is transcribed.
+        let unplugged = rec.is_some() && mic.as_ref().is_some_and(Mic::failed);
+        let Some(ev) = ev.or_else(|| bounce.due(Instant::now())).or(unplugged.then_some(KeyEvent::Unplugged)) else { continue };
         crate::debug!("shortcut event: {ev:?}");
         match step(&cfg, &mut active, ev) {
             Step::Nothing => {}
             Step::Cancel => {
                 active = None;
-                cancel(&cfg, &mut mic);
-                last_take = Instant::now();
-            }
-            Step::Finish => {
-                let a = active.take().unwrap();
-                finish(&settings_for(&cfg, a.action), &mut engine, &mut mic, a, None);
-                crate::util::trim_freed_memory();
-                last_take = Instant::now();
-                drain_keys(&rx, &mut cfg, &mut engine);
-            }
-            Step::Start(action, at, latched) => {
-                active = start(&settings_for(&cfg, action), &mut engine, &mut mic, action, at, latched);
-                crate::tray::set_busy(active.is_some());
-                if active.is_some() && action != Action::Translate && engine.streams() {
-                    // Streaming models transcribe while the user speaks.
-                    match record_live(&mut cfg, &mut engine, &mic, &rx, &mut active) {
-                        Live::Cancelled => cancel(&cfg, &mut mic),
-                        Live::Finished(a, streamed) => {
-                            finish(&cfg, &mut engine, &mut mic, a, streamed);
-                            crate::util::trim_freed_memory();
-                            drain_keys(&rx, &mut cfg, &mut engine);
-                        }
+                if let Some(r) = rec.take() {
+                    r.cancelled.store(true, Ordering::SeqCst);
+                    if let Some(m) = &mic {
+                        m.stop();
                     }
-                    active = None;
+                    LIVE.store(false, Ordering::SeqCst);
+                    HELD_MODIFIERS.store(false, Ordering::SeqCst);
+                    stopped(&r.cfg);
+                    let _ = sync_mic(&cfg, &mut mic, false);
+                    last_take = Instant::now();
+                    log!("recording cancelled");
+                }
+            }
+            Step::CancelWork => flags.iter().for_each(|f| f.store(true, Ordering::SeqCst)),
+            Step::Finish => {
+                active = None;
+                if let Some(mut r) = rec.take() {
+                    WAITING.fetch_add(1, Ordering::SeqCst);
+                    if r.cfg.audio.extra_buffer_ms > 0 && !unplugged {
+                        std::thread::sleep(Duration::from_millis(r.cfg.audio.extra_buffer_ms));
+                    }
+                    if let Some(m) = &mic {
+                        feed(&mut r, m, true);
+                        m.stop();
+                    }
+                    LIVE.store(false, Ordering::SeqCst);
+                    HELD_MODIFIERS.store(false, Ordering::SeqCst);
+                    show(&r.cfg, State::Transcribing);
+                    let _ = r.audio.send(Audio::End);
+                    let _ = sync_mic(&cfg, &mut mic, false);
+                    stopped(&r.cfg);
+                    if unplugged {
+                        notice(&r.cfg, "No Microphone Found");
+                    }
                     last_take = Instant::now();
                 }
             }
+            Step::Start(action, at, latched) => {
+                let c = settings_for(&cfg, action);
+                if start(&c, &mut mic, action) {
+                    n += 1;
+                    let (audio, from) = mpsc::channel();
+                    let cancelled = Arc::new(AtomicBool::new(false));
+                    flags.retain(|f| Arc::strong_count(f) > 1);
+                    flags.push(cancelled.clone());
+                    let _ = work.send(Work::Take(Job { n, cfg: c.clone().into_owned(), action, audio: from, cancelled: cancelled.clone() }));
+                    rec = Some(Recording { n, audio, cancelled, pos: 0, cfg: c.into_owned() });
+                    active = Some(Active { action, since: at, latched });
+                }
+            }
         }
-        if active.is_none() {
-            crate::tray::set_busy(false);
-        }
+        let held = active.as_ref().is_some_and(|a| !a.latched && crate::hotkey::has_modifiers(a.action));
+        HELD_MODIFIERS.store(held, Ordering::SeqCst);
+        sync_state();
+    }
+}
+
+/// Hands the transcriber what the microphone heard since the last time.
+fn feed(r: &mut Recording, m: &Mic, last: bool) {
+    let (chunk, next) = m.since(r.pos, last);
+    r.pos = next;
+    if !chunk.is_empty() {
+        let _ = r.audio.send(Audio::Chunk(chunk));
     }
 }
 
@@ -173,100 +324,6 @@ fn settings_for(cfg: &Config, action: Action) -> Cow<'_, Config> {
     }
 }
 
-fn reload(cfg: &mut Config, c: Config, engine: &mut Engine) {
-    let engine_changed = c.engine != cfg.engine;
-    *cfg = c;
-    overlay::set_position(cfg.feedback.overlay_position == "bottom");
-    if engine_changed {
-        engine.unload();
-    }
-}
-
-enum Live {
-    Cancelled,
-    /// The take, and the streamed transcript (None when the stream failed,
-    /// so the take is transcribed whole instead).
-    Finished(Active, Option<String>),
-}
-
-/// Records with a live stream open, feeding it every 100 ms and showing its
-/// text in the overlay, until a key finishes or cancels the take.
-fn record_live(cfg: &mut Config, engine: &mut Engine, mic: &Option<Mic>, rx: &Receiver<Msg>, active: &mut Option<Active>) -> Live {
-    let Some(m) = mic.as_ref() else { return Live::Cancelled };
-    let live_text = overlay_on(cfg) && cfg.feedback.overlay_style == "live";
-    let mut pending: Option<Config> = None;
-    let current = cfg.clone();
-    let r = engine.with_stream(&current, |stream, language, info| {
-        let mut pos = 0;
-        let mut ok = true;
-        let mut feed = |last: bool, ok: &mut bool| {
-            let (chunk, next) = m.since(pos, last);
-            pos = next;
-            if *ok && !chunk.is_empty() {
-                match stream.feed(&chunk) {
-                    Ok(_) if live_text => overlay::set_text(&stream.text().display()),
-                    Ok(_) => {}
-                    Err(e) => {
-                        log!("live transcription stopped: {e}");
-                        *ok = false;
-                    }
-                }
-            }
-        };
-        let finished = loop {
-            if stopping() {
-                break false;
-            }
-            let ev = match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(Msg::Key(ev)) => ev,
-                Ok(Msg::Reload(c)) => {
-                    pending = Some(c);
-                    continue;
-                }
-                Ok(Msg::UnloadNow) => continue,
-                Err(RecvTimeoutError::Timeout) => {
-                    feed(false, &mut ok);
-                    continue;
-                }
-                Err(RecvTimeoutError::Disconnected) => break false,
-            };
-            match step(&current, active, ev) {
-                Step::Finish => break true,
-                Step::Cancel => break false,
-                _ => {}
-            }
-        };
-        if !finished {
-            return None;
-        }
-        if current.audio.extra_buffer_ms > 0 {
-            std::thread::sleep(Duration::from_millis(current.audio.extra_buffer_ms));
-        }
-        feed(true, &mut ok);
-        if ok {
-            if let Err(e) = stream.finalize() {
-                log!("live transcription failed at the end: {e}");
-                ok = false;
-            }
-        }
-        // Nothing heard live: the whole take gets a second try, as in Handy.
-        Some(ok.then(|| engine::finish_text(&current, &stream.text().display(), language, info)).filter(|t| !t.is_empty()))
-    });
-    if let Some(c) = pending {
-        reload(cfg, c, engine);
-    }
-    let a = active.take();
-    match (r, a) {
-        (Ok(Some(text)), Some(a)) => Live::Finished(a, text),
-        (Ok(None), _) => Live::Cancelled,
-        (Err(e), Some(a)) => {
-            log!("cannot stream: {e}");
-            Live::Finished(a, None)
-        }
-        (_, None) => Live::Cancelled,
-    }
-}
-
 fn notice(cfg: &Config, title: &str) {
     log!("{title}");
     if cfg.feedback.overlay_position != "none" {
@@ -274,27 +331,35 @@ fn notice(cfg: &Config, title: &str) {
     }
 }
 
-/// Opens the mic, plays the cue and starts a take. None when it cannot record.
-fn start(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>, action: Action, at: Instant, latched: bool) -> Option<Active> {
+/// Opens the mic, plays the cue and starts recording; false when it cannot.
+fn start(cfg: &Config, mic: &mut Option<Mic>, action: Action) -> bool {
     if action == Action::PostProcess && !cfg.post_process.enabled {
-        return None;
+        return false;
     }
     if cfg.engine.model.is_empty() || !cfg.model_path().exists() {
         notice(cfg, "No Model Selected");
-        return None;
+        return false;
     }
-    sync_mic(cfg, mic, true);
+    let opened = sync_mic(cfg, mic, true);
     let Some(m) = mic.as_ref() else {
-        notice(cfg, "No Microphone Found");
-        return None;
+        notice(cfg, match opened {
+            _ if !crate::util::microphone_allowed() => "Microphone Access Denied",
+            Err(audio::OpenError::Denied) => "Microphone Access Denied",
+            Err(audio::OpenError::Other(_)) => "Failed to Start Recording",
+            _ => "No Microphone Found",
+        });
+        return false;
     };
-    engine::cancel_token().reset();
     // Before the cue and its pause, so the first words are not lost.
     m.arm();
+    LIVE.store(true, Ordering::SeqCst);
+    sync_state();
     if cfg.audio.airpods_mode {
         m.hold_headset();
     }
-    RECORDING.store(true, Ordering::Relaxed);
+    if overlay_on(cfg) {
+        overlay::set(State::Recording);
+    }
     if cfg.feedback.sounds {
         sound::start(&cfg.feedback, &cfg.audio.output_device);
     }
@@ -303,28 +368,7 @@ fn start(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>, action: Actio
         std::thread::sleep(Duration::from_millis(if cfg.feedback.sounds { 250 } else { 0 }));
         mute::mute();
     }
-    if overlay_on(cfg) {
-        overlay::set(State::Recording);
-    }
-    // Load while the user speaks.
-    let failed = match engine.load(cfg) {
-        Err(e) => {
-            log!("{e}");
-            Some("Failed to Load Model")
-        }
-        Ok(()) if action == Action::Translate && !engine.info().is_some_and(|i| i.translate) => Some("This Model Can't Translate"),
-        Ok(()) => None,
-    };
-    if let Some(why) = failed {
-        drop(m.take());
-        RECORDING.store(false, Ordering::Relaxed);
-        if cfg.audio.mute_while_recording {
-            mute::restore();
-        }
-        notice(cfg, why);
-        return None;
-    }
-    Some(Active { action, since: at, latched })
+    true
 }
 
 fn overlay_on(cfg: &Config) -> bool {
@@ -336,7 +380,7 @@ const KEEP_OPEN: Duration = Duration::from_secs(30);
 /// Opens the mic when needed (recording, or always_on) and closes it otherwise.
 /// With keep_open, a mic left open after a take stays until the idle tick
 /// closes it.
-fn sync_mic(cfg: &Config, mic: &mut Option<Mic>, recording: bool) {
+fn sync_mic(cfg: &Config, mic: &mut Option<Mic>, recording: bool) -> Result<(), audio::OpenError> {
     let want = recording || cfg.audio.always_on || (cfg.audio.keep_open && mic.is_some());
     let device = audio::wanted_device(&cfg.audio);
     if mic.as_ref().is_some_and(|m| m.failed() || m.device != device || m.channel != cfg.audio.channel) {
@@ -345,11 +389,15 @@ fn sync_mic(cfg: &Config, mic: &mut Option<Mic>, recording: bool) {
     if want && mic.is_none() {
         match audio::open(&device, cfg.audio.channel) {
             Ok(m) => *mic = Some(m),
-            Err(e) => log!("cannot open microphone: {e}"),
+            Err(e) => {
+                log!("cannot open microphone: {e}");
+                return Err(e);
+            }
         }
     } else if !want {
         *mic = None;
     }
+    Ok(())
 }
 
 /// The microphone stopped: unmutes and plays the cue.
@@ -362,100 +410,173 @@ fn stopped(cfg: &Config) {
     }
 }
 
-fn cancel(cfg: &Config, mic: &mut Option<Mic>) {
-    if let Some(m) = mic.as_ref() {
-        drop(m.take());
-    }
-    RECORDING.store(false, Ordering::Relaxed);
-    stopped(cfg);
-    overlay::set(State::Hidden);
-    sync_mic(cfg, mic, false);
-    log!("recording cancelled");
-}
-
-/// Turns the take into pasted text. The cancel key works until it is done.
-fn finish(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>, a: Active, streamed: Option<String>) {
-    transcribe_and_paste(cfg, engine, mic, a, streamed);
-    RECORDING.store(false, Ordering::Relaxed);
-    if aborted() {
-        overlay::set(State::Hidden);
-        log!("transcription cancelled");
-    }
-    if cfg.unload_after_secs() == Some(0) {
-        engine.unload();
-    }
-}
-
-/// Transcribes the take (unless the stream already did), post-processes it
-/// when asked, and pastes it. Failures show Handy's notices.
-fn transcribe_and_paste(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>, a: Active, streamed: Option<String>) {
-    if streamed.is_none() && cfg.audio.extra_buffer_ms > 0 {
-        std::thread::sleep(Duration::from_millis(cfg.audio.extra_buffer_ms));
-    }
-    let pcm = mic.as_ref().map(|m| m.take()).unwrap_or_default();
-    sync_mic(cfg, mic, false);
-    stopped(cfg);
-    crate::debug!("take: {:.2}s, streamed: {}, {:?}", pcm.len() as f32 / engine::SAMPLE_RATE as f32, streamed.is_some(), a.action);
-    let show = overlay_on(cfg);
-    let post = a.action == Action::PostProcess && cfg.post_process.enabled;
-    let raw = match streamed {
-        Some(t) => Ok(t),
-        None => {
-            if !engine.is_loaded() && show {
-                overlay::set(State::LoadingModel);
+/// Transcribes the takes, each with its model loaded in an engine process.
+/// The dictation and the translation model keep one each, so going from one
+/// shortcut to the other loads nothing.
+fn transcriber(mut cfg: Config, work: Receiver<Work>, back: Sender<Msg>) {
+    let mut engines: Vec<Remote> = Vec::new();
+    loop {
+        match work.recv_timeout(Duration::from_secs(5)) {
+            Ok(Work::Take(job)) => {
+                *CURRENT.lock().unwrap() = Some(job.cancelled.clone());
+                let used = engine_for(&mut engines, &cfg, &job.cfg);
+                let mut recorded = false;
+                take(&job, &mut engines[used], &back, &mut recorded);
+                *CURRENT.lock().unwrap() = None;
+                if job.cancelled.load(Ordering::SeqCst) {
+                    log!("take cancelled");
+                }
+                if cfg.unload_after_secs() == Some(0) {
+                    engines.clear();
+                }
+                if recorded {
+                    WAITING.fetch_sub(1, Ordering::SeqCst);
+                }
+                drop(job);
+                sync_state();
+                crate::util::trim_freed_memory();
             }
-            match engine.load(cfg) {
-                Err(e) => {
-                    log!("{e}");
-                    history::push(&cfg.history, "", &pcm, a.action);
-                    notice(cfg, "Failed to Load Model");
-                    return;
+            Ok(Work::Reload(c)) => {
+                if c.engine != cfg.engine {
+                    engines.clear();
                 }
-                Ok(()) => {
-                    if show {
-                        overlay::set(State::Transcribing);
-                    }
-                    engine.transcribe(cfg, &pcm)
+                cfg = *c;
+            }
+            Ok(Work::Unload) => engines.clear(),
+            Err(RecvTimeoutError::Timeout) => {
+                if let Some(idle) = cfg.unload_after_secs() {
+                    engines.retain(|e| e.last_used.elapsed().as_secs() < idle);
                 }
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// The engine for the model of `take`, among those of the shortcuts' models.
+fn engine_for(engines: &mut Vec<Remote>, cfg: &Config, take: &Config) -> usize {
+    let model = take.model_path();
+    let ours = [cfg.model_path(), cfg.translating().model_path()];
+    engines.retain(|e| e.model() == model || ours.iter().any(|m| m == e.model()));
+    engines.iter().position(|e| e.model() == model).unwrap_or_else(|| {
+        engines.push(Remote::new(model));
+        engines.len() - 1
+    })
+}
+
+/// Transcribes a take while it is recorded, post-processes it when asked,
+/// and pastes it. Failures show Handy's notices. `recorded` tells whether it
+/// was recorded to its end.
+fn take(job: &Job, engine: &mut Remote, back: &Sender<Msg>, recorded: &mut bool) {
+    let (cfg, gone) = (&job.cfg, || job.cancelled.load(Ordering::SeqCst));
+    let live_text = overlay_on(cfg) && cfg.feedback.overlay_style == "live";
+    if let Err(e) = engine.begin(cfg, live_text) {
+        log!("{e}");
+    }
+    let mut pcm: Vec<f32> = Vec::new();
+    let mut refused = false;
+    loop {
+        match job.audio.recv_timeout(FEED_EVERY) {
+            Ok(Audio::Chunk(c)) => {
+                pcm.extend_from_slice(&c);
+                engine.feed(c);
+            }
+            Ok(Audio::End) => {
+                *recorded = true;
+                break;
+            }
+            // The recording was cancelled.
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        for e in engine.poll() {
+            match e {
+                Event::Loaded(i) if job.action == Action::Translate && !i.translate => refused = true,
+                Event::Text(t) => overlay::set_text(&t),
+                _ => {}
             }
         }
-    };
-    if aborted() {
+        if refused {
+            let _ = back.send(Msg::Refused(job.n));
+            break;
+        }
+    }
+    if refused {
+        engine.cancel();
+        // The recorder ends the recording, unless it just did.
+        while let Ok(a) = job.audio.recv() {
+            *recorded |= matches!(a, Audio::End);
+        }
+        notice(cfg, "This Model Can't Translate");
         return;
     }
-    let mut out = match raw {
-        Ok(t) => t,
-        Err(e) => {
+    if gone() || !*recorded {
+        engine.cancel();
+        return;
+    }
+    crate::debug!("take: {:.2}s, {:?}", pcm.len() as f32 / SAMPLE_RATE as f32, job.action);
+    show(cfg, if engine.is_loaded() { State::Transcribing } else { State::LoadingModel });
+    // In the history before the engine is trusted with it, so that no crash
+    // loses it.
+    let entry = history::begin(&cfg.history, &pcm, job.action);
+    let discard = || entry.iter().for_each(|e| history::delete(e));
+    let result = engine.finish(cfg, &pcm, &gone, &mut |e| {
+        if matches!(e, Event::Loaded(_)) {
+            show(cfg, State::Transcribing);
+        }
+    });
+    let raw = match result {
+        Ok(Output { text, .. }) => text,
+        Err(Error::Cancelled) => return discard(),
+        // Both stay in the history, to be retried.
+        Err(Error::Load(e)) => {
+            log!("{e}");
+            return notice(cfg, "Failed to Load Model");
+        }
+        Err(Error::Run(e)) => {
             log!("transcription failed: {e}");
-            // Kept without text, so it can be retried from the history.
-            history::push(&cfg.history, "", &pcm, a.action);
-            notice(cfg, "Transcription Failed");
-            return;
+            return notice(cfg, "Transcription Failed");
         }
     };
-    if out.trim().is_empty() {
-        overlay::set(State::Hidden);
-        if !pcm.is_empty() && pcm.iter().all(|s| *s == 0.0) {
+    if gone() {
+        return discard();
+    }
+    if raw.trim().is_empty() {
+        let silent = !pcm.is_empty() && pcm.iter().all(|s| *s == 0.0);
+        if silent {
             notice(cfg, "Microphone Is Silent");
         }
+        if silent || pcm.len() < WORTH_KEEPING {
+            discard();
+        }
         return;
     }
+    let mut out = raw.clone();
     let mut unprocessed = false;
-    if post {
-        if show {
-            overlay::set(State::PostProcessing);
+    if job.action == Action::PostProcess && cfg.post_process.enabled {
+        // Kept already, should this take long or hasty quit meanwhile.
+        if let Some(e) = &entry {
+            history::set_text(e, &raw);
         }
-        match postprocess::run(cfg, &out) {
+        show(cfg, State::PostProcessing);
+        match postprocess::run(cfg, &raw) {
             Ok(t) => out = t,
             Err(_) => unprocessed = true,
         }
-        if aborted() {
-            return;
+        if gone() {
+            return discard();
         }
     }
-    overlay::set(State::Hidden);
-    history::push(&cfg.history, &out, &pcm, a.action);
+    history::finish(&cfg.history, entry.as_deref(), &out, (out != raw).then_some(&raw), job.action);
     let out = postprocess::hook(&out);
+    // The next take may be held with a shortcut whose modifiers would turn
+    // the paste into another command.
+    while HELD_MODIFIERS.load(Ordering::SeqCst) && !gone() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if gone() {
+        return;
+    }
     match output::deliver(cfg, &out) {
         Err(e) if e == output::ELEVATED => notice(cfg, "Can't Paste into Admin Apps"),
         Err(e) => {
@@ -467,12 +588,51 @@ fn transcribe_and_paste(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>
     }
 }
 
-/// Key presses made while transcribing are dropped, so a press during a
-/// long transcription does not start a stray recording afterwards.
-fn drain_keys(rx: &Receiver<Msg>, cfg: &mut Config, engine: &mut Engine) {
-    while let Ok(m) = rx.try_recv() {
-        if let Msg::Reload(c) = m {
-            reload(cfg, c, engine);
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(t: Instant, ms: u64) -> Instant {
+        t + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn a_bouncing_pedal_presses_once() {
+        let t = Instant::now();
+        let mut b = Bounce::default();
+        let down = |ms| KeyEvent::Down(Action::Transcribe, at(t, ms));
+        assert!(b.filter(down(0)).is_some());
+        assert!(b.filter(KeyEvent::Up(at(t, 5))).is_none());
+        assert!(b.filter(down(8)).is_none(), "the switch bounced on the way down");
+        assert!(b.due(at(t, 500)).is_none(), "still held");
+        assert!(b.filter(KeyEvent::Up(at(t, 900))).is_none());
+        assert!(b.filter(down(910)).is_none(), "and on the way up");
+        assert!(b.filter(KeyEvent::Up(at(t, 915))).is_none());
+        assert!(b.due(at(t, 930)).is_none());
+        assert!(matches!(b.due(at(t, 945)), Some(KeyEvent::Up(u)) if u == at(t, 915)));
+        assert!(b.filter(down(1100)).is_some(), "a real press");
+    }
+
+    #[test]
+    fn cancel_stops_the_recording_first_and_then_the_work() {
+        let cfg = Config::default();
+        let mut active = Some(Active { action: Action::Transcribe, since: Instant::now(), latched: true });
+        assert!(matches!(step(&cfg, &mut active, KeyEvent::Cancel), Step::Cancel));
+        assert!(matches!(step(&cfg, &mut None, KeyEvent::Cancel), Step::CancelWork));
+    }
+
+    #[test]
+    fn both_shortcuts_keep_their_model() {
+        let mut cfg = Config::default();
+        cfg.engine.model = "/a.gguf".into();
+        cfg.engine.translate_model = "/b.gguf".into();
+        let mut e = Vec::new();
+        assert_eq!(engine_for(&mut e, &cfg, &cfg), 0);
+        assert_eq!(engine_for(&mut e, &cfg, &cfg.translating()), 1);
+        assert_eq!(engine_for(&mut e, &cfg, &cfg), 0);
+        assert_eq!(e.len(), 2);
+        cfg.engine.model = "/c.gguf".into();
+        engine_for(&mut e, &cfg, &cfg);
+        assert_eq!(e.iter().map(|r| r.model().to_str().unwrap()).collect::<Vec<_>>(), ["/b.gguf", "/c.gguf"]);
     }
 }

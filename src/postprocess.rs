@@ -114,31 +114,38 @@ fn reply(v: &serde_json::Value) -> Result<String, String> {
 
 /// POSTs `body` to {base_url}/{path} with the provider's key; the reply body.
 fn chat(p: &Provider, path: &str, body: &serde_json::Value, timeout: u64) -> Result<String, String> {
+    curl(p, path, Some(&body.to_string()), timeout)
+}
+
+/// Runs curl with everything on its stdin, as a config file: other programs
+/// can read a command line, and the key must not be there.
+fn curl(p: &Provider, path: &str, body: Option<&str>, timeout: u64) -> Result<String, String> {
+    let argv = ["curl", "-sS", "--fail-with-body", "--config", "-"].map(String::from);
+    exec(&argv, &curl_config(p, path, body), "", timeout)
+}
+
+fn curl_config(p: &Provider, path: &str, body: Option<&str>) -> String {
+    let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"").replace(['\r', '\n'], "");
     let key = expand_env(&p.api_key);
-    let mut argv: Vec<String> = ["curl", "-sS", "--fail-with-body", "-X", "POST", "-H", "content-type: application/json", "--data-binary", "@-"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let url = format!("{}/{path}", expand_env(&p.base_url).trim_end_matches('/'));
+    let mut lines = vec![format!("url = \"{}\"", quote(&url))];
+    let mut header = |h: String| lines.push(format!("header = \"{}\"", quote(&h)));
     if p.kind == "anthropic" {
-        argv.extend(["-H".into(), format!("x-api-key: {key}"), "-H".into(), "anthropic-version: 2023-06-01".into()]);
+        header(format!("x-api-key: {key}"));
+        header("anthropic-version: 2023-06-01".into());
     } else if !key.is_empty() {
-        argv.extend(["-H".into(), format!("authorization: Bearer {key}")]);
+        header(format!("authorization: Bearer {key}"));
     }
-    argv.push(format!("{}/{path}", p.base_url.trim_end_matches('/')));
-    exec(&argv, &body.to_string(), "", timeout)
+    if let Some(b) = body {
+        header("content-type: application/json".into());
+        lines.push(format!("data-binary = \"{}\"", quote(b)));
+    }
+    lines.join("\n") + "\n"
 }
 
 /// The model ids the provider offers (GET {base_url}/models).
 pub fn list_models(p: &Provider) -> Result<Vec<String>, String> {
-    let key = expand_env(&p.api_key);
-    let mut argv: Vec<String> = vec!["curl".into(), "-sS".into(), "--fail-with-body".into()];
-    if p.kind == "anthropic" {
-        argv.extend(["-H".into(), format!("x-api-key: {key}"), "-H".into(), "anthropic-version: 2023-06-01".into()]);
-    } else if !key.is_empty() {
-        argv.extend(["-H".into(), format!("authorization: Bearer {key}")]);
-    }
-    argv.push(format!("{}/models", p.base_url.trim_end_matches('/')));
-    let out = exec(&argv, "", "", 20)?;
+    let out = curl(p, "models", None, 20)?;
     let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| format!("bad response: {e}"))?;
     let mut ids: Vec<String> = v["data"]
         .as_array()
@@ -280,7 +287,19 @@ pub fn resolve(name: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{hook_in, reply};
+    use super::{curl_config, hook_in, reply};
+    use crate::config::Provider;
+
+    #[test]
+    fn the_key_and_the_body_reach_curl_quoted() {
+        let p = Provider { kind: "openai".into(), base_url: "https://x.test/v1/".into(), api_key: "k\"1".into(), ..Default::default() };
+        let body = serde_json::json!({"text": "say \"hi\"\nC:\\dir"}).to_string();
+        let c = curl_config(&p, "chat", Some(&body));
+        assert_eq!(c.lines().count(), 4);
+        assert!(c.contains(r#"url = "https://x.test/v1/chat""#));
+        assert!(c.contains(r#"header = "authorization: Bearer k\"1""#));
+        assert!(c.contains(r#"data-binary = "{\"text\":\"say \\\"hi\\\"\\nC:\\\\dir\"}""#), "{c}");
+    }
 
     #[test]
     fn replies() {
