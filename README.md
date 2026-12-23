@@ -8,12 +8,12 @@ as its own process only while open, a `hasty` command line, and a TOML file.
 > - **Linux, X11** (Devuan, LXQt): the tray, settings panel, recording pill, hotkeys,
 >   pasting, typing and the command line have run. Wayland has not been tried.
 > - **macOS** (Apple Silicon): builds; the command line, transcription and Reliable
->   Paste have run. The tray, panel, pill and hotkeys have not been tried yet.
+>   Paste have run, and the pill shows. The tray, panel and hotkeys have not been tried by hand yet.
 
 Idle: ~14 MB working set, ~2 MB private (Handy with WebView2: ~250 MB).
 The settings panel adds ~110 MB while open and nothing once closed.
 The model (~500 MB) loads when you start talking, in a process of its own, and leaves memory after 5 idle minutes.
-A crash or a hang in a graphics driver ends that process, not your dictation: hasty transcribes it again on the CPU.
+A crash, a hang or an error in a graphics driver ends that process, not your dictation: hasty transcribes it again, on the CPU if need be.
 
 See [PARITY.md](PARITY.md) for every Handy setting, and what works differently.
 

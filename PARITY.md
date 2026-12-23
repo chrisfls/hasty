@@ -12,7 +12,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 
 | Handy | hasty | Status | Notes |
 |---|---|---|---|
-| Shortcuts (transcribe, post-process, cancel) | `hotkeys.*` | ✅ | Also a modifier alone, the left or right one only, `fn` and mouse buttons, through Handy's own key library. On Linux those need access to `/dev/input`, as in Handy. On macOS a password field silences them, which Handy warns about in its tray; the plain ones keep working |
+| Shortcuts (transcribe, post-process, cancel) | `hotkeys.*` | ✅ | Also a modifier alone, the left or right one only, `fn` and mouse buttons, through Handy's own key library. On Linux those need access to `/dev/input`, as in Handy. On macOS a password field silences them; the plain ones keep working. Handy names the app that does it, in its panel and tray, and falls back to plain shortcuts for the one-sided ones |
 | Shortcut activation (hold / toggle / both) | `hotkeys.mode` | ✅ | |
 | Hold threshold | `hotkeys.hold_threshold_ms` | ✅ | Debug page, as in Handy |
 | Keyboard implementation | `hotkeys.implementation` | ✅ | On the Advanced page while experimental features are on, as in Handy. `hook`, `register_hotkey`, `none` |
@@ -25,10 +25,10 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | Start with the system | panel | ✅ | Registry Run key on Windows, XDG autostart entry on Linux, LaunchAgent on macOS |
 | Start hidden | `app.start_hidden` | ✅ | |
 | Show tray icon | `app.show_tray_icon` | ✅ | |
-| App language | `app.language` | ✅ | Handy's 29 languages; Arabic and Hebrew lay out right to left |
+| App language | `app.language` | ✅ | Handy's 29 languages; Arabic and Hebrew lay out right to left. In a text box their words still run from the left, which egui can't change yet, and a long paragraph fills its last line instead of its first |
 | Theme (system / light / dark) | `app.theme` | ✅ | |
 | Update checks | `app.update_checks`, `hasty update --install` | ✅ | Daily, and when the panel opens. "Update available" in the panel installs it and restarts hasty. A portable copy and a build of your own open the release page instead; Handy says the same of a portable one |
-| What's new after an update | `app.show_whats_new` | ✅ | |
+| What's new after an update | `app.show_whats_new` | 🟡 | Opens the release's page in the browser; Handy shows the notes in its panel |
 
 ## Sound and microphone
 
@@ -40,12 +40,12 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | Always-on microphone | `audio.always_on` | ✅ | Debug page, as in Handy |
 | Keep the stream open between takes | `audio.keep_open` | ✅ | |
 | AirPods mode | `audio.airpods_mode` | ✅ | macOS, as in Handy: plays silence to a Bluetooth headset while recording so it stays in its microphone profile |
-| Mute while recording | `audio.mute_while_recording` | ✅ | General page, as in Handy |
+| Mute while recording | `audio.mute_while_recording` | ✅ | General page, as in Handy. On macOS it goes through `osascript`, which is slower than Handy's CoreAudio |
 | Extra recording buffer | `audio.extra_buffer_ms` | ✅ | |
 | Audio feedback, volume | `feedback.sounds`, `feedback.volume` | ✅ | |
 | Sound theme (marimba / pop / custom) | `feedback.sound_theme`, `custom_*` | ✅ | |
 | Output device for the cues | `audio.output_device` | ✅ | |
-| Overlay position | `feedback.overlay_position` | ✅ | On the screen the pointer is on, as in Handy |
+| Overlay position | `feedback.overlay_position` | 🟡 | On the screen the pointer is on, as in Handy. On Wayland the pill is an XWayland window and may pick another screen; Handy's belongs to the desktop, where the compositor allows it |
 | Overlay style (none / minimal / live text) | `feedback.overlay_style` | ✅ | Live words with streaming models, up to three lines. The pill has a level meter, the time and a cancel button. On macOS it has no button, since clicks pass through it. A notice says what to do about the error |
 | Tray icon shows the state | tray | ✅ | An icon each for resting, recording and transcribing |
 
@@ -53,14 +53,15 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 
 | Handy | hasty | Status | Notes |
 |---|---|---|---|
-| Selected model | `engine.model` | ✅ | |
-| Browse, download, delete | panel, `hasty models` | ✅ | Handy's catalog, recommended picks first, sha256 checked |
+| Selected model | `engine.model` | ✅ | When its file is gone, hasty picks another one on the computer at start, as in Handy |
+| Browse, download, delete | panel, `hasty models` | 🟡 | Handy's catalog, recommended picks first, sha256 checked; a stalled download goes on from the mirror. hasty never deletes a model from the Hugging Face cache it shares with Handy |
 | Model catalog | `hasty models update` | ✅ | Handy's catalog is embedded; a newer one is fetched from where Handy gets it |
 | Speed and quality grades per language | panel, `hasty models info` | ✅ | |
 | Models Handy already downloaded | Hugging Face cache | ✅ | Used in place |
 | Accelerator (auto / GPU / CPU) | `engine.accelerator` | ✅ | |
 | GPU device | `engine.gpu_device` | ✅ | |
 | Unload timeout | `engine.unload_after` | ✅ | |
+| Your own models | the models folder | ✅ | GGUF speech models and Whisper's older `.bin` files |
 | Retired ONNX models notice | — | ➖ | Cleans up after older Handy versions; hasty never had ONNX models |
 
 ## Transcription
@@ -70,7 +71,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | VAD on or off | `transcription.vad` | ✅ | hasty adds `vad_threshold`, on its Experimental page |
 | VAD backend (Silero / Earshot) | `transcription.vad_backend` | ✅ | Behind the experimental toggle, as in Handy. `vad_threshold` applies to both |
 | Long-form chunking | `transcription.chunk_long_audio` | ✅ | hasty also transcribes each finished chunk while you still speak, on the models that take long audio in chunks |
-| Filler word removal and custom fillers | `transcription.remove_filler_words`, `custom_filler_words` | 🟡 | Custom fillers add to the built-in ones; Handy's replace them, and have no control in its panel. hasty's are on its Experimental page |
+| Filler word removal and custom fillers | `transcription.remove_filler_words`, `custom_filler_words` | 🟡 | With no language set, the text tells it, as in Handy. Custom fillers add to the built-in ones; Handy's replace them, and have no control in its panel. hasty's are on its Experimental page |
 | Custom words | `transcription.custom_words` | ✅ | |
 | Word correction threshold | `transcription.word_correction_threshold` | ✅ | |
 | Append trailing space | `transcription.append_trailing_space` | ✅ | |
@@ -106,7 +107,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | Copy, delete, play, open folder | panel, `hasty history` | ✅ | The player has a bar to drag, as in Handy. A post-processed entry also shows what you said |
 | Star an entry so it is never pruned | panel, `hasty history star` | ✅ | |
 | Retry a transcription | panel, `hasty history retry` | ✅ | Also of a dictation that failed, came out empty or was cut short by a crash or by quitting: the recording is saved as soon as it ends, before its text is known, unless `history.keep_recordings` is `never` |
-| Transcribe audio files | panel, `hasty transcribe`, `hasty -f` | ✅ | wav, mp3, flac, ogg, opus, m4a, and the sound of m4v, mov and mp4. The panel shows how far each is, and goes on after you close it |
+| Transcribe audio files | panel, `hasty transcribe`, `hasty -f` | ✅ | wav, mp3, flac, ogg, opus, m4a, caf, and the sound of m4v, mov, mp4, webm and mkv. The panel shows how far each is, and goes on after you close it |
 
 ## Advanced, debug and about
 
@@ -119,10 +120,10 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | Live log viewer | panel, `hasty log -f` | ✅ | |
 | Keyboard diagnostic | panel, `hasty diagnose` | 🟡 | Windows only; Handy shows it on macOS only. On Linux and macOS the system reports most shortcuts to hasty, with no hook to check; only modifiers alone, one side only, `fn` and mouse buttons are watched for |
 | Experimental features toggle | `app.experimental` | ✅ | |
-| Onboarding, and its preview | `app.onboarded`, `hasty settings welcome` | ✅ | Suggests the system's languages and asks for the permissions the system withholds, as in Handy |
+| Onboarding, and its preview | `app.onboarded`, `hasty settings welcome` | 🟡 | Suggests the system's languages and asks for the permissions the system withholds, as in Handy; the panel says so too when one is lost later. Closed halfway, it starts over, and its Try It has no microphone list |
 | Portable mode | a `portable` file next to the executable | ✅ | Settings, history and models go in a `Data` folder beside it |
 | Transcription hook | `<data dir>/hooks/transcription` | ✅ | Gets the transcript on stdin and prints the text to paste |
-| What's new preview | Debug page | ✅ | |
+| What's new preview | Debug page | 🟡 | Opens the release's page |
 | Version and update check | under every page, About page, `hasty version --check` | ✅ | The line under every page also has the model in use, as in Handy, but not whether it is loaded |
 | Donate link | — | ➖ | Points at Handy's donations, which are not hasty's to collect |
 
@@ -158,23 +159,31 @@ Defaults that differ from Handy's:
 Behaviour that differs:
 
 - A shortcut pressed while a take is being transcribed starts the next one at once, and the texts are pasted in order. Handy waits for the first to finish before it records.
-- The speech engine runs in a process of its own, `hasty engine`, as in Handy. After a crash or a hang, hasty transcribes the same take again in a fresh one, on the CPU when the graphics card failed.
+- The speech engine runs in a process of its own, `hasty engine`, as in Handy. After a crash, a hang or an error of the graphics card, hasty transcribes the same take again in a fresh one, and then on the CPU.
 - The dictation model and the translation model stay loaded side by side while `engine.unload_after` allows, so changing shortcut loads nothing.
 - API keys go to `curl` through its standard input, never its command line, which other programs can read.
 - On X11 the pill stays out of the window manager's hands, so that it never takes the focus from the program you dictate into.
 - Quitting during a dictation leaves its recording in the history, to be transcribed later, and pastes nothing.
-- Notices, such as "Failed to Paste Text", go away after a few seconds. Handy keeps some until you close them.
+- Notices, such as "Failed to Paste Text", go away after a few seconds. Handy keeps some until you close them. The panel shows its last error above the page until you close it; Handy lists each one.
+- Retry and Transcribe File, when started from the panel, load the model in the panel's own engine, beside the one that dictation uses.
+- History writes the date of older entries as `2026-01-31`; Handy writes it as the language does.
 
 Handy has no match for the translate shortcut, `hotkeys.transcribe_translate`, and its own model, `engine.translate_model`. hasty's own features stay out of Handy's pages: they have an Experimental page, in the sidebar while `app.experimental` is on.
 
 The panel follows Handy's order of pages, groups and rows. It keeps these choices of its own:
 
+- Custom Words come before the voice detection rows.
 - The post-processing shortcut is with the other shortcuts, on the General page, as well as on Post Process.
 - Post Process is always in the sidebar, with a diagram of what will run and a place to try it. Handy shows it once post-processing is on.
 - Hardware Acceleration, Unload Model and Limit Auto to My Languages are in Advanced's Transcription group, which starts with what runs the model. Handy puts the first and the last under Experimental, and Unload Model under App.
 - History has a button that clears it, all but the starred entries.
 - Auto Submit also offers Shift+Enter.
-- A choice of two or three short words is a row of buttons, not a list to open.
+- Most choices of two or three short words are a row of buttons, not a list to open.
 - The Debug page can open `config.toml`, update the model list and reset every setting.
+
+Releases:
+
+- hasty has builds for Windows x64, Linux x64 and macOS on Apple Silicon. Handy also has them for Macs with Intel, and for Windows and Linux on ARM, and packs Linux ones as deb, rpm and AppImage.
+- hasty's macOS build is not signed or notarized, and its updates are checked against a sha256 from the same release, not a signature. Handy signs both.
 
 Done is not tested everywhere: see the README for what has run on each system.

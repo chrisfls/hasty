@@ -121,7 +121,7 @@ hasty history -n 5              # newest first, numbered from 1
 hasty history copy 2
 hasty history retry 1           # transcribe the saved recording again, also one that failed
 hasty history clear --yes       # everything but the starred entries
-hasty transcribe meeting.m4a    # prints only the text; wav mp3 flac ogg opus m4a; --translate, --post, --json
+hasty transcribe meeting.m4a    # prints only the text; wav mp3 flac ogg opus m4a caf, or the sound of mp4 mov webm mkv; --translate, --post, --json
 hasty -f clip.wav --repeat 3    # Handy's benchmark line: load time, best time, real-time factor
 hasty log -n 80                 # the app log; -f follows it
 ```
