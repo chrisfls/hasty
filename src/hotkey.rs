@@ -25,6 +25,8 @@ pub use unix::{install, set_suspended, sync_registered};
 pub enum Action {
     Transcribe,
     PostProcess,
+    /// To English, through `engine.translate_model`.
+    Translate,
 }
 
 #[derive(Debug)]
@@ -51,12 +53,23 @@ pub(crate) struct Combo {
 pub(crate) struct Bindings {
     pub transcribe: Combo,
     pub post: Combo,
+    pub translate: Combo,
     pub cancel: Combo,
+}
+
+impl Bindings {
+    /// The shortcuts that start a take. Of two with the same keys, the first
+    /// wins; an empty or disabled one has no key.
+    pub fn takes(&self) -> impl Iterator<Item = (Combo, Action)> {
+        let all = [(self.translate, Action::Translate), (self.post, Action::PostProcess), (self.transcribe, Action::Transcribe)];
+        (0..all.len()).filter(move |&i| all[i].0.vk != 0 && all[..i].iter().all(|x| x.0 != all[i].0)).map(move |i| all[i])
+    }
 }
 
 pub(crate) static BINDINGS: RwLock<Bindings> = RwLock::new(Bindings {
     transcribe: Combo { mods: 0, vk: 0 },
     post: Combo { mods: 0, vk: 0 },
+    translate: Combo { mods: 0, vk: 0 },
     cancel: Combo { mods: 0, vk: 0 },
 });
 pub(crate) const HOOK: u8 = 0;
@@ -165,6 +178,7 @@ pub fn set_bindings(cfg: &Config) {
     *BINDINGS.write().unwrap() = Bindings {
         transcribe: combo(&h.transcribe),
         post: if cfg.post_process.enabled { combo(&h.transcribe_post_process) } else { Combo::default() },
+        translate: combo(&h.transcribe_translate),
         cancel: combo(&h.cancel),
     };
 }
@@ -218,5 +232,14 @@ mod tests {
         c.post_process.enabled = false;
         set_bindings(&c);
         assert_eq!(BINDINGS.read().unwrap().post.vk, 0);
+    }
+
+    #[test]
+    fn equal_shortcuts_start_one_action() {
+        let key = |vk| Combo { mods: 0, vk };
+        let b = Bindings { transcribe: key(1), post: key(1), translate: key(2), cancel: key(3) };
+        assert_eq!(b.takes().map(|(c, a)| (c.vk, a)).collect::<Vec<_>>(), [(2, Action::Translate), (1, Action::PostProcess)]);
+        let b = Bindings { transcribe: key(1), ..Default::default() };
+        assert_eq!(b.takes().map(|(_, a)| a).collect::<Vec<_>>(), [Action::Transcribe]);
     }
 }

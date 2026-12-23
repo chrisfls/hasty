@@ -124,8 +124,8 @@ fn hotkey_of(c: Combo) -> Option<HotKey> {
     Code::from_str(&name).ok().map(|k| HotKey::new(Some(m), k))
 }
 
-/// Registers the shortcuts the mode and state call for: transcribe and post
-/// always, cancel only while recording, none in the `none` mode or while the
+/// Registers the shortcuts the mode and state call for: those that start a
+/// take always, cancel only while recording, none in the `none` mode or while the
 /// panel captures a shortcut.
 pub fn sync_registered(recording: bool) {
     MANAGER.with(|mgr| {
@@ -141,10 +141,7 @@ pub fn sync_registered(recording: bool) {
                 return;
             }
             let b = BINDINGS.read().unwrap();
-            let mut wanted = vec![(b.transcribe, Slot::Action(Action::Transcribe))];
-            if b.post != b.transcribe {
-                wanted.push((b.post, Slot::Action(Action::PostProcess)));
-            }
+            let mut wanted: Vec<_> = b.takes().map(|(c, a)| (c, Slot::Action(a))).collect();
             if recording {
                 wanted.push((b.cancel, Slot::Cancel));
             }

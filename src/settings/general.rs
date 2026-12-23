@@ -35,6 +35,10 @@ impl App {
             if self.cfg.post_process.enabled {
                 self.hotkey(ui, "post", "Post-Processing Hotkey", "Optional: A dedicated hotkey that always applies AI post-processing to your transcription.");
             }
+            self.hotkey(ui, "translate", "Translate Shortcut", "Optional: Records like the transcribe shortcut, then pastes what you said in English.");
+            if !self.cfg.hotkeys.transcribe_translate.is_empty() {
+                ui::row(ui, "Translation Model", "The model the translate shortcut uses. Default is the model you dictate with.", |ui| self.translate_model_combo(ui));
+            }
             self.hotkey(ui, "cancel", "Cancel Shortcut", "The keyboard shortcut to cancel the current recording.");
             let h = &mut self.cfg.hotkeys;
             ui::row(ui, "Shortcut Behavior", "Choose how the transcribe shortcut starts and stops recording.", |ui| {
@@ -54,6 +58,24 @@ impl App {
                 ui::note(ui, "This keyboard implementation can't see key releases, so the shortcut toggles.");
             }
             ui.add_space(6.0);
+        });
+    }
+
+    /// The installed models that translate.
+    fn translate_model_combo(&mut self, ui: &mut egui::Ui) {
+        let value = &mut self.cfg.engine.translate_model;
+        let shown = match catalog::selected(value) {
+            _ if value.is_empty() => tr("Default"),
+            Some(e) => e.name,
+            None => ui::short_model(value),
+        };
+        egui::ComboBox::from_id_salt("translate_model").selected_text(shown).width(CTRL_W).show_ui(ui, |ui| {
+            ui.selectable_value(value, String::new(), tr("Default"));
+            for e in self.catalog.iter().filter(|e| e.caps.translate && e.installed()) {
+                if ui.selectable_label(e.is_selected(value), &e.name).clicked() {
+                    *value = e.config_value();
+                }
+            }
         });
     }
 

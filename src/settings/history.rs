@@ -85,7 +85,7 @@ impl App {
         if let Some(q) = self.queue.iter_mut().find(|q| matches!(q.state, FileState::Waiting)) {
             q.state = FileState::Running;
             let path = q.path.clone();
-            self.job = Some((Job::File(path.clone()), spawn(move || history::transcribe_file(&path))));
+            self.job = Some((Job::File(path.clone()), spawn(move || history::transcribe_file(&path, false))));
             ctx.request_repaint_after(Duration::from_millis(200));
         }
     }

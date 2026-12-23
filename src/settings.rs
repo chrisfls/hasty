@@ -367,6 +367,7 @@ impl App {
         let (value, def) = match field {
             "transcribe" => (&mut self.cfg.hotkeys.transcribe, default.transcribe),
             "post" => (&mut self.cfg.hotkeys.transcribe_post_process, default.transcribe_post_process),
+            "translate" => (&mut self.cfg.hotkeys.transcribe_translate, default.transcribe_translate),
             _ => (&mut self.cfg.hotkeys.cancel, default.cancel),
         };
         let mut start = false;
