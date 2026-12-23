@@ -56,7 +56,8 @@ Keys worth knowing:
 | `engine.accelerator`, `engine.gpu_device` | `auto`, `gpu` or `cpu`; part of a name from `hasty devices` |
 | `engine.unload_after` | `never`, `immediately`, `2m` ... `1h` |
 | `transcription.custom_words` | Names and jargon the model should spell right |
-| `transcription.translate_to_english` | Whisper-style models translate to English |
+| `transcription.translate_to_english` | Models that translate write English, whatever you speak; `hasty models info <id>` says whether one does |
+| `history.keep_recordings` | `preserve_limit` (with the entries), `forever`, `3d`, `2w`, `3m`, or `never` to save none |
 | `output.paste_method` | `ctrl_v`, `ctrl_shift_v`, `shift_insert`, `direct`, `none`, `external_script` |
 | `output.auto_submit`, `output.auto_submit_key` | Press a key after pasting: `enter`, `ctrl_enter`, `shift_enter`, `super_enter` |
 | `output.reliable_paste` | Restore the clipboard once the app has read it, not after a fixed delay |
@@ -116,7 +117,8 @@ file.
 ```sh
 hasty history -n 5              # newest first, numbered from 1
 hasty history copy 2
-hasty history retry 1           # transcribe the saved recording again (needs history.keep_recordings)
+hasty history retry 1           # transcribe the saved recording again, also one that failed
+hasty history clear --yes       # everything but the starred entries
 hasty transcribe meeting.m4a    # prints only the text; wav mp3 flac ogg opus m4a; --post, --json
 hasty -f clip.wav --repeat 3    # Handy's benchmark line: load time, best time, real-time factor
 hasty log -n 80                 # the app log; -f follows it
@@ -139,11 +141,12 @@ and `welcome` (the first-run screen).
 
 1. `hasty status`: is it running, is the model downloaded?
 2. `hasty log -n 100`: the last takes, with timings and errors.
+   `hasty config set app.log_level debug` adds every shortcut event.
 3. Nothing pasted in one app: try `output.paste_method` = `ctrl_shift_v` or
    `direct`. Apps running as administrator refuse pastes from a normal app.
 4. Wrong language: set `transcription.language`, or list
    `transcription.spoken_languages` and keep `language = "auto"`.
-5. The hotkey does nothing: `hasty diagnose` listens for a few seconds while
+5. The hotkey does nothing: on Windows, `hasty diagnose` listens for a few seconds while
    you press keys, and says whether key events reach hasty (an elevated
    window, security software or a remote session can hide them).
 6. Slow: `hasty devices`, then set `engine.gpu_device`; `hasty -f some.wav`
