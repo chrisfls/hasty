@@ -679,6 +679,17 @@ pub fn pretty_keys(s: &str) -> String {
 }
 
 /// "ctrl+shift+space" from an egui key event.
+/// The key pressed, with its modifiers. Pressing Ctrl for Ctrl+K is a key
+/// event of its own, which does not count.
+pub fn pressed_combo(events: &[egui::Event]) -> Option<(egui::Key, egui::Modifiers)> {
+    use egui::Key::*;
+    events.iter().find_map(|e| match e {
+        egui::Event::Key { key: ShiftLeft | ShiftRight | ControlLeft | ControlRight | AltLeft | AltRight | SuperLeft | SuperRight | Fn, .. } => None,
+        egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+        _ => None,
+    })
+}
+
 pub fn combo_name(key: egui::Key, m: egui::Modifiers) -> String {
     let mut parts = Vec::new();
     if m.ctrl {
@@ -704,6 +715,15 @@ pub fn short_model(m: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shortcut_waits_for_its_key() {
+        let press = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let ctrl = press(egui::Key::ControlLeft, egui::Modifiers::NONE);
+        assert_eq!(pressed_combo(std::slice::from_ref(&ctrl)), None);
+        let (key, m) = pressed_combo(&[ctrl, press(egui::Key::K, egui::Modifiers::CTRL)]).unwrap();
+        assert_eq!(combo_name(key, m), "ctrl+k");
+    }
 
     #[test]
     fn coloured_text_is_readable() {

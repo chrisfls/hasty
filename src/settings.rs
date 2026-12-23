@@ -398,12 +398,7 @@ impl App {
             self.capturing = if capturing { None } else { Some(field) };
         }
         if capturing {
-            let pressed = ui.input(|i| {
-                i.events.iter().find_map(|e| match e {
-                    egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
-                    _ => None,
-                })
-            });
+            let pressed = ui.input(|i| ui::pressed_combo(&i.events));
             // A modifier alone or a mouse button never gets to the window.
             let watched = self.capture.as_mut().and_then(|c| c.poll());
             ui.ctx().request_repaint_after(Duration::from_millis(30));
