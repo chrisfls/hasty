@@ -305,6 +305,9 @@ fn prepare(a: &Args, file: &Path, benchmark: bool) -> Result<Prepared, String> {
     if benchmark {
         // The whole file, so that runs compare with each other and with Handy.
         cfg.transcription.vad = false;
+    } else {
+        // Files are always split at pauses, as the setting says.
+        cfg.transcription.chunk_long_audio = true;
     }
     if a.flag("--translate") {
         cfg = cfg.translating();

@@ -157,7 +157,9 @@ pub fn set_text(time: &str, text: &str, raw: Option<String>) {
 /// post-processing changed it, the transcript. `on` gets the percent done.
 pub fn retry(cfg: &Config, e: &Entry, on: &mut dyn FnMut(u8)) -> Result<(String, Option<String>), String> {
     let wav = recording(&e.time).ok_or("that entry has no saved recording (history.keep_recordings)")?;
-    let take = if e.translate { cfg.translating() } else { cfg.clone() };
+    let mut take = if e.translate { cfg.translating() } else { cfg.clone() };
+    // Always split at pauses, as the setting says.
+    take.transcription.chunk_long_audio = true;
     if take.engine.model.is_empty() || !take.model_path().exists() {
         return Err("no model selected, or its file is gone".into());
     }
