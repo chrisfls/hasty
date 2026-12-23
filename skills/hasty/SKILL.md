@@ -49,9 +49,9 @@ Keys worth knowing:
 
 | Key | What it does |
 |---|---|
-| `hotkeys.transcribe`, `hotkeys.transcribe_post_process`, `hotkeys.cancel` | Shortcuts such as `ctrl+space`, `win+h`, `f9` |
+| `hotkeys.transcribe`, `hotkeys.transcribe_post_process`, `hotkeys.cancel` | Shortcuts such as `ctrl+space`, `win+h`, `f9`; with the `hook` implementation also `ctrl_right`, `ctrl+win`, `alt_right+space`, `fn` (Mac), `mousex1` |
 | `hotkeys.transcribe_translate`, `engine.translate_model` | A shortcut that pastes English whatever you speak, and its model (empty: the dictation model). Set the model with `hasty models use <id> --translate` |
-| `hotkeys.implementation` | `hook` (hold to talk), `register_hotkey` (toggle only), `none` (drive it with `hasty --toggle-transcription`) |
+| `hotkeys.implementation` | `hook`, `register_hotkey` (the system's hotkeys, plain shortcuts only), `none` (drive it with `hasty --toggle-transcription`) |
 | `audio.microphone` | Part of a name from `hasty mics`; empty is the system default |
 | `audio.output_device` | Where the start and stop sounds play (`hasty speakers`) |
 | `engine.accelerator`, `engine.gpu_device` | `auto`, `gpu` or `cpu`; part of a name from `hasty devices` |

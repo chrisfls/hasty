@@ -1,6 +1,6 @@
 //! Linux (X11) and macOS: the shortcuts are registered with the system through
 //! global-hotkey (XGrabKey on X11, Carbon hot keys on macOS). Both report the
-//! press and the release, so hold-to-talk works in the `hook` mode as well.
+//! press and the release, so hold-to-talk works.
 //! Every call here runs on the main thread, which macOS requires.
 
 use std::cell::RefCell;
@@ -13,17 +13,11 @@ use std::time::Instant;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
-use super::{send, Action, Combo, KeyEvent, ALT, BINDINGS, CTRL, HELD, HOOK, MODE, NONE, SHIFT, TX, WIN};
+use super::{send, Combo, KeyEvent, Slot, ALT, BINDINGS, CTRL, HELD, MODE, NONE, SHIFT, TX, WIN};
 
 thread_local! {
     static MANAGER: RefCell<Option<GlobalHotKeyManager>> = const { RefCell::new(None) };
     static REGISTERED: RefCell<Vec<HotKey>> = const { RefCell::new(Vec::new()) };
-}
-
-#[derive(Clone, Copy)]
-enum Slot {
-    Action(Action),
-    Cancel,
 }
 
 /// Hot key id to what it does, read by the event handler's thread.
@@ -46,15 +40,13 @@ pub fn install(tx: Sender<KeyEvent>) {
 fn on_event(e: GlobalHotKeyEvent) {
     let slot = SLOTS.lock().unwrap().iter().find(|(id, _)| *id == e.id()).map(|(_, s)| *s);
     let Some(slot) = slot else { return };
-    let hold = MODE.load(Ordering::Relaxed) == HOOK;
     match (slot, e.state()) {
         (Slot::Cancel, HotKeyState::Pressed) => send(KeyEvent::Cancel),
-        (Slot::Action(a), HotKeyState::Pressed) if hold => {
+        (Slot::Action(a), HotKeyState::Pressed) => {
             *HELD.lock().unwrap() = Some((e.id(), a));
             send(KeyEvent::Down(a, Instant::now()));
         }
-        (Slot::Action(a), HotKeyState::Pressed) => send(KeyEvent::Toggle(a, Instant::now())),
-        (Slot::Action(_), HotKeyState::Released) if hold => {
+        (Slot::Action(_), HotKeyState::Released) => {
             let mut held = HELD.lock().unwrap();
             if held.is_some_and(|(id, _)| id == e.id()) {
                 *held = None;
@@ -65,10 +57,8 @@ fn on_event(e: GlobalHotKeyEvent) {
     }
 }
 
-/// Holds the settings panel's capture: true releases every shortcut.
-pub fn set_suspended(on: bool) {
+pub fn suspend(on: bool) {
     SUSPENDED.store(on, Ordering::Relaxed);
-    sync_registered(crate::hotkey::RECORDING.load(Ordering::Relaxed));
 }
 
 fn hotkey_of(c: Combo) -> Option<HotKey> {

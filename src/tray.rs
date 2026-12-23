@@ -182,9 +182,7 @@ impl App {
                 }
             }
             Main::Suspend(on) => {
-                #[cfg(unix)]
                 hotkey::set_suspended(on);
-                let _ = on;
                 return true;
             }
             Main::Quit => return false,

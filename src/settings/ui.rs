@@ -668,7 +668,8 @@ pub fn path_label(ui: &mut egui::Ui, path: &std::path::Path) -> egui::Response {
 
 /// "ctrl+shift+space" → "Ctrl + Shift + Space".
 pub fn pretty_keys(s: &str) -> String {
-    s.split('+')
+    s.replace('_', " ") // "alt_right"
+        .split('+')
         .map(|k| {
             let mut c = k.chars();
             c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()

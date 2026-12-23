@@ -4,7 +4,7 @@
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -136,15 +136,27 @@ pub fn sync_registered(recording: bool) {
     }
 }
 
-/// A WM_HOTKEY from sync_registered's shortcuts.
+/// A WM_HOTKEY from sync_registered's shortcuts. It says nothing of the
+/// release, so a thread looks for that.
 pub fn on_hotkey(id: usize) {
-    match id as i32 {
-        ID_CANCEL => send(KeyEvent::Cancel),
-        ID_TRANSCRIBE if !settings_focused() => send(KeyEvent::Toggle(Action::Transcribe, Instant::now())),
-        ID_POST if !settings_focused() => send(KeyEvent::Toggle(Action::PostProcess, Instant::now())),
-        ID_TRANSLATE if !settings_focused() => send(KeyEvent::Toggle(Action::Translate, Instant::now())),
-        _ => {}
+    let action = match id as i32 {
+        ID_CANCEL => return send(KeyEvent::Cancel),
+        ID_TRANSCRIBE => Action::Transcribe,
+        ID_POST => Action::PostProcess,
+        ID_TRANSLATE => Action::Translate,
+        _ => return,
+    };
+    let Some((c, _)) = BINDINGS.read().unwrap().takes().find(|t| t.1 == action) else { return };
+    if settings_focused() {
+        return;
     }
+    send(KeyEvent::Down(action, Instant::now()));
+    std::thread::spawn(move || {
+        while unsafe { GetAsyncKeyState(c.vk as i32) } as u16 & 0x8000 != 0 {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        send(KeyEvent::Up(Instant::now()));
+    });
 }
 
 /// True while the settings panel has focus, so you can record a new hotkey

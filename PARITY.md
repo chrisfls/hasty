@@ -12,10 +12,10 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 
 | Handy | hasty | Status | Notes |
 |---|---|---|---|
-| Shortcuts (transcribe, post-process, cancel) | `hotkeys.*` | 🟡 | One key with any of Ctrl, Shift, Alt and Win. Not a modifier alone, `fn`, or the left or right modifier only |
+| Shortcuts (transcribe, post-process, cancel) | `hotkeys.*` | ✅ | Also a modifier alone, the left or right one only, `fn` and mouse buttons, through Handy's own key library. On Linux those need access to `/dev/input`, as in Handy |
 | Shortcut activation (hold / toggle / both) | `hotkeys.mode` | ✅ | |
 | Hold threshold | `hotkeys.hold_threshold_ms` | ✅ | Debug page, as in Handy |
-| Keyboard implementation | `hotkeys.implementation` | 🟡 | On the Advanced page while experimental features are on, as in Handy. `hook`, `register_hotkey`, `none`. `register_hotkey` only toggles; Handy's Tauri one also holds to talk |
+| Keyboard implementation | `hotkeys.implementation` | ✅ | On the Advanced page while experimental features are on, as in Handy. `hook`, `register_hotkey`, `none` |
 | Spoken language | `transcription.language` | ✅ | The model's own languages, with Handy's "Auto" rules |
 | Translate to English | `transcription.translate_to_english` | ✅ | With models that translate; speech already in English is transcribed. Such models do not stream while translating |
 | Preferred languages | `transcription.spoken_languages` | ✅ | Drive model recommendations and auto-detect |

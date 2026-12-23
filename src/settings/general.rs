@@ -50,8 +50,8 @@ impl App {
                 _ => "Hold to record or tap to toggle",
             };
             ui::note(ui, explain);
-            if cfg!(windows) && h.implementation == "register_hotkey" && h.mode != "toggle" {
-                ui::note(ui, "This keyboard implementation can't see key releases, so the shortcut toggles.");
+            if h.implementation == "register_hotkey" && [&h.transcribe, &h.transcribe_post_process, &h.cancel].into_iter().any(|s| crate::hotkey::needs_hook(s)) {
+                ui::note(ui, "A shortcut of modifiers alone, one side only or a mouse button needs the Low-level hook, in Settings > Advanced.");
             }
             ui.add_space(4.0);
             self.hotkey(ui, "cancel", "Cancel Shortcut", "The keyboard shortcut to cancel the current recording.");

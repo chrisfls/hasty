@@ -13,8 +13,10 @@ cancel = "escape"          # only intercepted while recording
 # records until you release. Also "hold" (push to talk) or "toggle".
 mode = "hold_or_toggle"
 hold_threshold_ms = 300
-# hook: sees key releases (hold to talk). register_hotkey: the system
-# hotkey API, toggle only. none: no global keys; drive hasty from the CLI
+# hook: also takes modifiers alone ("ctrl_right", "ctrl+win"), one side only
+# ("alt_right+space"), "fn" on a Mac and mouse buttons ("mousex1").
+# register_hotkey: the system hotkey API, for a key with any of ctrl, shift,
+# alt and win. none: no global keys; drive hasty from the CLI
 # (hasty --toggle-transcription), e.g. from another hotkey tool.
 implementation = "hook"
 

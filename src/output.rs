@@ -3,6 +3,7 @@
 //! (output/win.rs), enigo and Handy's command-line tools on Linux and macOS
 //! (output/unix.rs).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -112,8 +113,26 @@ fn run_script(script: &str, text: &str) -> Result<(), String> {
     }
 }
 
+static TYPING: AtomicBool = AtomicBool::new(false);
+
+/// Whether hasty is sending keys of its own, which start no shortcut.
+pub fn typing() -> bool {
+    TYPING.load(Ordering::Relaxed)
+}
+
 /// Puts `text` into the focused app. Err when it could not.
 pub fn deliver(cfg: &Config, text: &str) -> Result<(), String> {
+    TYPING.store(true, Ordering::Relaxed);
+    let r = put(cfg, text);
+    // The last keys are still on their way.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(100));
+        TYPING.store(false, Ordering::Relaxed);
+    });
+    r
+}
+
+fn put(cfg: &Config, text: &str) -> Result<(), String> {
     if text.is_empty() {
         return Ok(());
     }

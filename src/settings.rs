@@ -97,9 +97,10 @@ struct App {
     all_fonts: bool,
     /// Which hotkey field waits for a key press.
     capturing: Option<&'static str>,
-    /// Linux and macOS: the global shortcuts are off while a field captures,
-    /// or the system would take the keys before this window sees them.
-    #[cfg(unix)]
+    /// Sees the keys this window does not, while a field captures.
+    capture: Option<crate::hotkey::Capture>,
+    /// The global shortcuts are off while a field captures, or they would
+    /// take the keys before this window sees them.
     hotkeys_off: bool,
     /// The main hasty ran when the panel opened: quitting it closes the
     /// panel too, as quitting Handy closes its window.
@@ -199,7 +200,7 @@ impl App {
             fonts: HashSet::new(),
             all_fonts: false,
             capturing: None,
-            #[cfg(unix)]
+            capture: None,
             hotkeys_off: false,
             follow_main: crate::ipc::running(),
             main_checked: Instant::now(),
@@ -403,9 +404,13 @@ impl App {
                     _ => None,
                 })
             });
-            if let Some((key, m)) = pressed {
-                if key != egui::Key::Escape {
-                    match crate::hotkey::normalize(&ui::combo_name(key, m)) {
+            // A modifier alone or a mouse button never gets to the window.
+            let watched = self.capture.as_mut().and_then(|c| c.poll());
+            ui.ctx().request_repaint_after(Duration::from_millis(30));
+            let shortcut = pressed.map(|(key, m)| (key == egui::Key::Escape, ui::combo_name(key, m))).or(watched.map(|w| (false, w)));
+            if let Some((escape, name)) = shortcut {
+                if !escape {
+                    match crate::hotkey::normalize(&name) {
                         Ok(n) => {
                             *value = n;
                             self.error.clear();
@@ -527,9 +532,10 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
-        #[cfg(unix)]
         if self.capturing.is_some() != self.hotkeys_off {
             self.hotkeys_off = self.capturing.is_some();
+            let watch = self.hotkeys_off && self.cfg.hotkeys.implementation == "hook";
+            self.capture = if watch { crate::hotkey::Capture::new() } else { None };
             crate::ipc::send(if self.hotkeys_off { crate::ipc::Command::Suspend } else { crate::ipc::Command::Resume });
         }
         // Debug mode, as in Handy: Ctrl+Shift+D, or Cmd+Shift+D on macOS.
@@ -689,7 +695,6 @@ pub fn run(page: Option<&str>) {
     }
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     // A capture left open must not keep the shortcuts off.
-    #[cfg(unix)]
     crate::ipc::send(crate::ipc::Command::Resume);
     // Without a tray icon, closing the panel quits hasty, as in Handy.
     crate::ipc::send(crate::ipc::Command::PanelClosed);

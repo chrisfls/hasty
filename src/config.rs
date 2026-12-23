@@ -40,7 +40,7 @@ pub struct Hotkeys {
     /// "hold_or_toggle" | "hold" | "toggle"
     pub mode: String,
     pub hold_threshold_ms: u64,
-    /// hook (sees key releases) | register_hotkey (toggle only) | none (CLI only)
+    /// hook | register_hotkey (plain shortcuts only) | none (CLI only)
     pub implementation: String,
 }
 

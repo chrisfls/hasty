@@ -1,9 +1,11 @@
 //! Global hotkeys, through one of Handy's three keyboard implementations:
 //! `hook` (the default; it sees key releases, so hold-to-talk works),
-//! `register_hotkey` (toggle only, for machines that block hooks), or `none`
+//! `register_hotkey` (for machines that block hooks), or `none`
 //! (drive hasty with `hasty --toggle-transcription` or a signal). Windows uses
 //! a low-level keyboard hook and RegisterHotKey (hotkey/win.rs); Linux (X11)
-//! and macOS register the shortcuts with the system (hotkey/unix.rs).
+//! and macOS register the shortcuts with the system (hotkey/unix.rs). The
+//! `hook` mode also takes modifiers on their own and other keys that cannot
+//! be registered (hotkey/keys.rs).
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
@@ -12,14 +14,20 @@ use std::time::Instant;
 
 use crate::config::Config;
 
+mod keys;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
-pub use win::{install, on_hotkey, sync_registered};
+use win as platform;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-pub use unix::{install, set_suspended, sync_registered};
+use unix as platform;
+
+pub use keys::Capture;
+pub use platform::install;
+#[cfg(windows)]
+pub use win::on_hotkey;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -27,6 +35,13 @@ pub enum Action {
     PostProcess,
     /// To English, through `engine.translate_model`.
     Translate,
+}
+
+/// What a shortcut does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Slot {
+    Action(Action),
+    Cancel,
 }
 
 #[derive(Debug)]
@@ -168,21 +183,59 @@ pub fn set_bindings(cfg: &Config) {
         _ => HOOK,
     };
     MODE.store(mode, Ordering::Relaxed);
-    let combo = |s: &str| {
+    // On Wayland nothing can be registered, so the watcher has them all.
+    #[cfg(target_os = "linux")]
+    let watch_all = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    #[cfg(not(target_os = "linux"))]
+    let watch_all = false;
+    let mut watched = Vec::new();
+    let mut combo = |s: &str, slot: Slot| {
         if s.trim().is_empty() {
             return Combo::default();
         }
-        parse(s).unwrap_or_else(|e| {
-            crate::log!("hotkeys: {e}");
+        let plain = parse(s);
+        if watch_all || plain.is_err() {
+            if let Ok(k) = keys::parse(s) {
+                if !watched.iter().any(|(w, _)| *w == k) {
+                    watched.push((k, slot));
+                }
+            }
+        }
+        plain.unwrap_or_else(|e| {
+            if !watched.iter().any(|w| w.1 == slot) {
+                crate::log!("hotkeys: {e}");
+            }
             Combo::default()
         })
     };
-    *BINDINGS.write().unwrap() = Bindings {
-        transcribe: combo(&h.transcribe),
-        post: if cfg.post_process.enabled { combo(&h.transcribe_post_process) } else { Combo::default() },
-        translate: combo(&h.transcribe_translate),
-        cancel: combo(&h.cancel),
+    let b = Bindings {
+        transcribe: combo(&h.transcribe, Slot::Action(Action::Transcribe)),
+        post: if cfg.post_process.enabled { combo(&h.transcribe_post_process, Slot::Action(Action::PostProcess)) } else { Combo::default() },
+        translate: combo(&h.transcribe_translate, Slot::Action(Action::Translate)),
+        cancel: combo(&h.cancel, Slot::Cancel),
     };
+    *BINDINGS.write().unwrap() = b;
+    let cancel = watched.iter().find(|w| w.1 == Slot::Cancel).map(|w| w.0);
+    let takes = watched.iter().filter_map(|&(k, s)| match s {
+        Slot::Action(a) => Some((k, a)),
+        Slot::Cancel => None,
+    });
+    keys::set(takes.collect(), cancel);
+}
+
+/// Registers the shortcuts the mode and state call for, on the main thread.
+/// The cancel key is taken only while recording.
+pub fn sync_registered(recording: bool) {
+    platform::sync_registered(recording);
+    keys::sync(recording);
+}
+
+/// Holds the settings panel's capture: true releases every shortcut.
+pub fn set_suspended(on: bool) {
+    keys::suspend(on);
+    #[cfg(unix)]
+    unix::suspend(on);
+    sync_registered(RECORDING.load(Ordering::Relaxed));
 }
 
 pub(crate) fn send(e: KeyEvent) {
@@ -199,12 +252,18 @@ pub fn has_modifiers(action: Action) -> bool {
         Action::PostProcess => b.post,
         Action::Translate => b.translate,
     };
-    c.mods != 0
+    c.mods != 0 || keys::has_modifiers(action)
+}
+
+/// Whether only the `hook` implementation can take this shortcut.
+pub fn needs_hook(s: &str) -> bool {
+    parse(s).is_err() && keys::parse(s).is_ok()
 }
 
 /// Turns a combo typed in the settings panel into the config spelling.
 pub fn normalize(s: &str) -> Result<String, String> {
-    parse(s).map(|_| s.to_lowercase().replace(' ', ""))
+    parse(s).map(drop).or_else(|e| keys::parse(s).map(drop).map_err(|_| e))?;
+    Ok(s.to_lowercase().replace(' ', ""))
 }
 
 #[cfg(test)]
@@ -236,6 +295,10 @@ mod tests {
         set_bindings(&c);
         assert_eq!(BINDINGS.read().unwrap().transcribe.vk, 0x85);
         assert_eq!(BINDINGS.read().unwrap().post.vk, 0);
+        c.hotkeys.transcribe_post_process = "ctrl_right".into();
+        set_bindings(&c);
+        assert_eq!(BINDINGS.read().unwrap().post.vk, 0);
+        assert!(has_modifiers(Action::PostProcess) && !has_modifiers(Action::Transcribe));
         c.hotkeys.transcribe_post_process = "f23".into();
         set_bindings(&c);
         assert_eq!(BINDINGS.read().unwrap().post.vk, 0x86);
