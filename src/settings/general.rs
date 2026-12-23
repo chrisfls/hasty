@@ -287,11 +287,13 @@ impl App {
             if channels > 1 {
                 ui::row(ui, "Input Channel", "Select which input channel to record from. Use this if your audio interface has multiple inputs.", |ui| {
                     let label = |n: u16| if n == 0 { tr("Average all channels") } else { trf("Channel {{n}}", &[("n", &n.to_string())]) };
-                    ui::combo("channel").selected_text(label(a.channel)).width(CTRL_W).show_ui(ui, |ui| {
+                    let shown = label(a.channel);
+                    let r = ui::combo("channel").selected_text(&shown).width(CTRL_W).show_ui(ui, |ui| {
                         for n in 0..=channels {
                             ui.selectable_value(&mut a.channel, n, label(n));
                         }
                     });
+                    ui::named(&r.response, &shown);
                 });
             }
             ui::toggle(ui, "Mute While Recording", "Mute system audio during recording", &mut a.mute_while_recording);

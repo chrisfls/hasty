@@ -696,6 +696,7 @@ mod tests {
         app.cfg.transcription.spoken_languages = vec!["en".into(), "pt".into()];
         app.cfg.transcription.custom_words = vec!["Claude".into()]; // no-tr
         app.history = vec![crate::history::Entry { time: "2026-01-02 03:04:05".into(), text: "Text.".into(), raw: None, post: false, translate: false, file: None }]; // no-tr
+        app.channels.insert(app.cfg.audio.microphone.clone(), 2);
         app.sync_buffers();
         let ctx = egui::Context::default();
         ctx.set_fonts(ui::fonts());
