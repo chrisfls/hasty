@@ -1,5 +1,5 @@
 //! The first-run welcome, after Handy's onboarding: languages, the
-//! microphone permission (only when Windows blocks it), a speech model, a
+//! permissions a system still withholds, a speech model, a
 //! try in a note, and done. Debug can replay it as a preview, which keeps
 //! every choice out of the config.
 
@@ -8,6 +8,7 @@ use std::time::Duration;
 use eframe::egui::{self, vec2, Align, Color32, CornerRadius, Margin, RichText, Stroke};
 
 use super::general::lang_label;
+use super::history::clock;
 use super::models::{grade_badge, speed_bars};
 use super::ui::{self, tr, trf, Weight, ACCENT, DANGER, GOOD};
 use super::{App, Page};
@@ -35,8 +36,8 @@ pub(super) struct Welcome {
     pub from: Page,
     /// The config before a preview, put back when it ends.
     pub backup: Option<crate::config::Config>,
-    /// Windows blocked the microphone when the welcome opened.
-    pub ask_mic: bool,
+    /// The system withheld a permission when the welcome opened.
+    pub ask: bool,
     pub model: String,
     pub show_all: bool,
     pub note: String,
@@ -50,7 +51,7 @@ impl Welcome {
             preview,
             from,
             backup: preview.then(|| cfg.clone()),
-            ask_mic: !util::microphone_allowed(),
+            ask: !(util::microphone_allowed() && util::accessibility_allowed()),
             model: String::new(),
             show_all: false,
             note: String::new(),
@@ -60,7 +61,7 @@ impl Welcome {
 
     fn steps(&self) -> Vec<Step> {
         let mut s = vec![Step::Languages];
-        if self.ask_mic {
+        if self.ask {
             s.push(Step::Permission);
         }
         s.extend([Step::Model, Step::Try, Step::Done]);
@@ -91,7 +92,7 @@ impl App {
         let from = if self.page == Page::Welcome { Page::General } else { self.page };
         self.start_welcome(preview.is_some(), from);
         if let (Some(step), Some(w)) = (preview, &mut self.welcome) {
-            w.ask_mic |= step == Step::Permission;
+            w.ask |= step == Step::Permission;
             w.step = w.steps().iter().position(|s| *s == step).unwrap_or(0);
         }
         self.page = Page::Welcome;
@@ -290,30 +291,46 @@ impl App {
     }
 
     fn welcome_permission(&mut self, ui: &mut egui::Ui) -> Result<(), String> {
-        Self::heading(ui, &tr("One permission, then you're set"), &tr("Windows asks before any app can listen."));
-        let allowed = util::microphone_allowed();
+        let mac = cfg!(target_os = "macos");
+        if mac {
+            Self::heading(ui, &tr("Two permissions, then you're set"), &tr("macOS asks before any app can listen or type."));
+        } else {
+            Self::heading(ui, &tr("One permission, then you're set"), &tr("Windows asks before any app can listen."));
+        }
+        let (mic, keys) = (util::microphone_allowed(), util::accessibility_allowed());
+        let state = |ui: &mut egui::Ui, allowed: bool, asks: bool| {
+            if allowed {
+                ui.label(RichText::new(format!("✔ {}", tr("Allowed"))).medium().color(ui::ink(ui, GOOD)));
+                return false;
+            }
+            let pressed = ui::accent_button(ui, if asks { "Allow" } else { "Open settings" }).clicked();
+            ui.label(RichText::new(tr("Waiting")).color(ui::weak(ui)));
+            ui.add(egui::Spinner::new());
+            pressed
+        };
         ui::card(ui, "", |ui| {
             ui::row(ui, "Microphone", "So hasty can hear you. Audio is turned into text on this computer and never uploaded.", |ui| {
-                if allowed {
-                    ui.label(RichText::new(format!("✔ {}", tr("Allowed"))).medium().color(ui::ink(ui, GOOD)));
-                } else {
-                    if ui::accent_button(ui, "Open settings").clicked() {
-                        util::open_microphone_settings();
-                    }
-                    ui.label(RichText::new(tr("Waiting")).color(ui::weak(ui)));
-                    ui.add(egui::Spinner::new());
+                if state(ui, mic, util::microphone_can_ask()) {
+                    util::ask_microphone();
                 }
             });
-            if !allowed {
-                ui::note(ui, "Turn on microphone access in Windows Settings, then come back here.");
+            if mac {
+                ui::row(ui, "Accessibility", "So your shortcut works in every app, and hasty can type the text where your cursor is.", |ui| {
+                    if state(ui, keys, true) {
+                        util::ask_accessibility();
+                    }
+                });
+            }
+            if !(mic && keys) {
+                ui::note(ui, if mac { "Turn on hasty in System Settings, then come back here." } else { "Turn on microphone access in Windows Settings, then come back here." });
                 ui.add_space(8.0);
             }
         });
         ui.ctx().request_repaint_after(Duration::from_secs(1));
-        if allowed {
-            Ok(())
-        } else {
-            Err(tr("Allow the microphone to continue"))
+        match (mic, keys) {
+            (true, true) => Ok(()),
+            (false, true) => Err(tr("Allow the microphone to continue")),
+            _ => Err(tr("Allow both to continue")),
         }
     }
 
@@ -391,23 +408,23 @@ impl App {
         let Some(e) = self.catalog.iter().find(|e| e.id == w.model).cloned() else { return };
         if e.installed() {
             self.cfg.engine.model = e.config_value();
-        } else if !self.downloads.contains_key(&e.id) {
-            self.downloads.insert(e.id.clone(), catalog::Download::start(&e));
-            self.use_after.insert(e.id.clone());
+        } else {
+            self.download(&e, true);
         }
         if e.needs_detector() && self.cfg.transcription.spoken_languages.len() > 1 {
             if let Some(d) = catalog::detector() {
-                if !d.installed() && !self.downloads.contains_key(&d.id) {
-                    self.downloads.insert(d.id.clone(), catalog::Download::start(&d));
+                if !d.installed() {
+                    self.download(&d, false);
                 }
             }
         }
     }
 
     /// The chosen model's download, as Handy's card under the try step.
-    fn download_status(&self, ui: &mut egui::Ui) {
+    fn download_status(&mut self, ui: &mut egui::Ui) {
         let Some(w) = &self.welcome else { return };
         let Some(e) = self.catalog.iter().find(|e| e.id == w.model) else { return };
+        let mut retry = false;
         ui::card(ui, "", |ui| {
             ui.add_space(10.0);
             if let Some(d) = self.downloads.get(&e.id) {
@@ -420,7 +437,10 @@ impl App {
                     ui.label(RichText::new(trf("Downloading {{name}}", &[("name", &e.name)])).medium());
                     let done = catalog::human_size(got);
                     let total = catalog::human_size(d.total);
-                    ui::note(ui, trf("{{done}} of {{total}}", &[("done", &done), ("total", &total)]));
+                    ui::note(ui, match d.left() {
+                        Some(s) => trf("{{done}} of {{total}}, {{time}} left", &[("done", &done), ("total", &total), ("time", &clock(s))]),
+                        None => trf("{{done}} of {{total}}", &[("done", &done), ("total", &total)]),
+                    });
                 }
                 ui.add(egui::ProgressBar::new(frac).desired_height(6.0).fill(ACCENT));
                 ui.ctx().request_repaint_after(Duration::from_millis(250));
@@ -431,10 +451,18 @@ impl App {
                 ui::note(ui, "Nothing you choose here is saved");
             } else {
                 ui.label(RichText::new(trf("{{name}} stopped downloading", &[("name", &e.name)])).medium().color(ui::ink(ui, DANGER)));
+                if let Some(why) = self.failed.get(&e.id) {
+                    ui::wrapped(ui, RichText::new(why).small().color(ui::weak(ui)), true);
+                }
                 ui::note(ui, "Retry picks up where it stopped");
+                ui.add_space(4.0);
+                retry = ui::accent_button(ui, "Retry download").clicked();
             }
             ui.add_space(10.0);
         });
+        if retry {
+            self.start_welcome_download();
+        }
     }
 
     fn welcome_try(&mut self, ui: &mut egui::Ui) -> Result<(), String> {
@@ -494,6 +522,10 @@ impl App {
             let w = self.welcome.as_ref().unwrap();
             self.catalog.iter().find(|e| e.id == w.model).map(|e| e.name.clone()).unwrap_or_else(|| ui::short_model(&self.cfg.engine.model))
         };
+        // No model yet: the download goes on after the welcome.
+        if !self.welcome_previewing() && self.model_in_use().is_none() {
+            self.download_status(ui);
+        }
         let mut go = None;
         ui::card(ui, "", |ui| {
             ui::row(ui, "Languages", langs.join(", "), |ui| {

@@ -9,7 +9,7 @@ use std::path::Path;
 use crate::audio::resample;
 use crate::engine::SAMPLE_RATE;
 
-pub const EXTENSIONS: &[&str] = &["wav", "mp3", "flac", "ogg", "oga", "opus", "m4a", "mp4", "aac", "alac", "aif", "aiff", "caf", "webm"];
+pub const EXTENSIONS: &[&str] = &["wav", "mp3", "flac", "ogg", "oga", "opus", "m4a", "mp4", "m4v", "mov", "aac", "alac", "aif", "aiff", "caf", "webm"];
 
 /// Decodes `path` to 16 kHz mono f32.
 pub fn read(path: &Path) -> Result<Vec<f32>, String> {

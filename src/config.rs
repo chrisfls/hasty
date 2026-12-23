@@ -225,13 +225,7 @@ impl Config {
     /// Where hasty keeps everything. Portable mode, as in Handy: with a file
     /// named `portable` next to the executable, a `Data` folder beside it.
     pub fn dir() -> PathBuf {
-        static PORTABLE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-        let portable = PORTABLE.get_or_init(|| {
-            let exe = std::env::current_exe().ok()?;
-            let dir = exe.parent()?;
-            dir.join("portable").is_file().then(|| dir.join("Data"))
-        });
-        if let Some(d) = portable {
+        if let Some(d) = Self::portable_dir() {
             return d.clone();
         }
         #[cfg(windows)]
@@ -243,6 +237,20 @@ impl Config {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
         base.unwrap_or_default().join("hasty")
+    }
+
+    fn portable_dir() -> Option<&'static PathBuf> {
+        static PORTABLE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+        let find = || {
+            let exe = std::env::current_exe().ok()?;
+            let dir = exe.parent()?;
+            dir.join("portable").is_file().then(|| dir.join("Data"))
+        };
+        PORTABLE.get_or_init(find).as_ref()
+    }
+
+    pub fn portable() -> bool {
+        Self::portable_dir().is_some()
     }
 
     pub fn path() -> PathBuf {

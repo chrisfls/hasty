@@ -557,7 +557,7 @@ fn take(job: &Job, engine: &mut Remote, back: &Sender<Msg>, recorded: &mut bool)
     if job.action == Action::PostProcess && cfg.post_process.enabled {
         // Kept already, should this take long or hasty quit meanwhile.
         if let Some(e) = &entry {
-            history::set_text(e, &raw);
+            history::set_text(e, &raw, None);
         }
         show(cfg, State::PostProcessing);
         match postprocess::run(cfg, &raw) {

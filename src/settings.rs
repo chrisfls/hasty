@@ -7,6 +7,7 @@
 mod advanced;
 mod debug;
 mod experimental;
+mod footer;
 mod general;
 mod history;
 mod icons;
@@ -14,6 +15,7 @@ mod models;
 mod post;
 mod ui;
 mod welcome;
+mod work;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -24,6 +26,7 @@ use eframe::egui::{self, vec2, Align, Align2, Color32, CornerRadius, FontFamily,
 
 use crate::config::Config;
 use crate::{catalog, i18n, util};
+use footer::Check;
 use icons::Icon;
 use ui::{p, tr, trf, Weight, ACCENT, DANGER, GOOD};
 
@@ -61,27 +64,13 @@ const PAGES: [(Page, Icon, &str, &str); 8] = [
     (Page::About, icons::INFO, "About", "about"),
 ];
 
+/// The page key that looks for a newer hasty.
+pub const UPDATE: &str = "update"; // no-tr
+
 /// Older page keys, still accepted on the command line.
-const ALIASES: [(&str, &str); 5] = [("audio", "general"), ("sound", "general"), ("model", "models"), ("transcription", "advanced"), ("output", "advanced")];
-
-/// What the single transcription slot is working on.
-enum Job {
-    /// Re-transcribing the recording of the history entry stamped so.
-    Entry(String),
-    /// A file from the queue.
-    File(PathBuf),
-}
-
-enum FileState {
-    Waiting,
-    Running,
-    Failed(String),
-}
-
-struct QueuedFile {
-    path: PathBuf,
-    state: FileState,
-}
+const ALIASES: [(&str, &str); 6] = [
+    (UPDATE, "about"),
+    ("audio", "general"), ("sound", "general"), ("model", "models"), ("transcription", "advanced"), ("output", "advanced")];
 
 /// The live log view on the Debug page.
 struct LogView {
@@ -89,12 +78,6 @@ struct LogView {
     lines: Vec<String>,
     paused: bool,
     copied_at: Option<Instant>,
-}
-
-enum Check {
-    Idle,
-    Running(Receiver<Result<Option<crate::update::Release>, String>>),
-    Done(Result<Option<crate::update::Release>, String>),
 }
 
 struct App {
@@ -136,7 +119,11 @@ struct App {
     downloads: HashMap<String, catalog::Download>,
     /// Downloads that switch to the model once done.
     use_after: HashSet<String>,
+    /// Why the last download of a model failed, by model.
+    failed: HashMap<String, String>,
     model_search: String,
+    only_live: bool,
+    only_translate: bool,
     show_more: bool,
     edit_langs: bool,
     confirm_delete: Option<String>,
@@ -166,8 +153,7 @@ struct App {
     history_mtime: Option<SystemTime>,
     starred: HashSet<String>,
     expanded: HashSet<String>,
-    job: Option<(Job, Receiver<Result<String, String>>)>,
-    queue: Vec<QueuedFile>,
+    hist: history::HistoryView,
     picker_rx: Option<Receiver<Vec<PathBuf>>>,
 
     // Debug and About
@@ -176,6 +162,10 @@ struct App {
     catalog_rx: Option<Receiver<Result<bool, String>>>,
     catalog_msg: String,
     update: Check,
+    /// The program to open the panel with again, once an update replaced it.
+    relaunch: Option<PathBuf>,
+    /// Pages other `hasty settings` ask for.
+    focus: Option<Receiver<String>>,
 
     welcome: Option<welcome::Welcome>,
 }
@@ -222,7 +212,10 @@ impl App {
             custom: Vec::new(),
             downloads: HashMap::new(),
             use_after: HashSet::new(),
+            failed: HashMap::new(),
             model_search: String::new(),
+            only_live: false,
+            only_translate: false,
             show_more: false,
             edit_langs: false,
             confirm_delete: None,
@@ -246,14 +239,15 @@ impl App {
             history_mtime: mtime(&history_path()),
             starred: crate::history::starred(),
             expanded: HashSet::new(),
-            job: None,
-            queue: Vec::new(),
+            hist: Default::default(),
             picker_rx: None,
             logs: None,
             kb_ran: false,
             catalog_rx: None,
             catalog_msg: String::new(),
             update: Check::Idle,
+            relaunch: None,
+            focus: None,
             welcome: None,
         };
         if page == Page::Welcome {
@@ -459,6 +453,18 @@ fn nav_item(ui: &mut egui::Ui, selected: bool, icon: Icon, text: &str) -> bool {
 }
 
 impl App {
+    /// Shows the page another `hasty settings` asked for, "" for whichever
+    /// is open. The welcome stays until it is done.
+    fn go_to(&mut self, key: &str) {
+        if self.page != Page::Welcome && !key.is_empty() {
+            self.page = page_of(key);
+            self.capturing = None;
+        }
+        if key == UPDATE {
+            self.check_updates();
+        }
+    }
+
     fn page_title(&self) -> String {
         PAGES.iter().find(|(p, ..)| *p == self.page).map(|(_, _, n, _)| tr(n)).unwrap_or_default()
     }
@@ -512,7 +518,8 @@ impl eframe::App for App {
             });
         }
         self.load_fonts(&ctx, false);
-        if self.follow_main && self.main_checked.elapsed() >= Duration::from_secs(1) {
+        // An update restarts it.
+        if self.follow_main && !self.installing() && self.relaunch.is_none() && self.main_checked.elapsed() >= Duration::from_secs(1) {
             self.main_checked = Instant::now();
             if !crate::ipc::running() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -532,6 +539,10 @@ impl eframe::App for App {
         }
         self.pump_downloads(&ctx);
         self.pump_history(&ctx);
+        self.pump_update(&ctx);
+        while let Some(page) = self.focus.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.go_to(&page);
+        }
         let pl = p(ui);
         if self.page == Page::Welcome {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(pl.page)).show(ui, |ui| self.page_welcome(ui));
@@ -542,6 +553,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_secs(1));
             return;
         }
+        self.footer(ui);
         let nav = if ui::rtl() { egui::Panel::right("nav") } else { egui::Panel::left("nav") };
         nav
             .exact_size(NAV_W)
@@ -572,13 +584,6 @@ impl eframe::App for App {
                         self.confirm_delete = None;
                     }
                 }
-                ui.with_layout(Layout::bottom_up(ui::start()), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add_space(14.0);
-                        let c = pl.weak;
-                        ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).small().color(c));
-                    });
-                });
             }));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pl.page)).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -637,18 +642,28 @@ impl eframe::App for App {
         // Notice edits made in a text editor, and new history entries.
         ctx.request_repaint_after(Duration::from_secs(1));
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.leave_work();
+    }
+}
+
+fn page_of(key: &str) -> Page {
+    let key = ALIASES.iter().find(|(a, _)| *a == key).map(|(_, b)| *b).unwrap_or(key);
+    match key {
+        "welcome" => Page::Welcome,
+        _ => PAGES.iter().find(|(.., k)| *k == key).map(|(p, ..)| *p).unwrap_or(Page::General),
+    }
 }
 
 /// Opens the panel; `page` is a page key such as "models" ("general" if absent).
 pub fn run(page: Option<&str>) {
-    if !util::single_instance_named("hasty-settings") {
+    if !work::only_panel(page) {
         return;
     }
-    let key = page.map(|k| ALIASES.iter().find(|(a, _)| *a == k).map(|(_, b)| *b).unwrap_or(k));
-    let page = match key {
-        Some("welcome") => Page::Welcome,
-        _ => PAGES.iter().find(|(.., k)| Some(*k) == key).map(|(p, ..)| *p).unwrap_or(Page::General),
-    };
+    let key = page.unwrap_or_default().to_string();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let its = stop.clone();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(TITLE)
@@ -659,16 +674,24 @@ pub fn run(page: Option<&str>) {
     };
     let creator: eframe::AppCreator = Box::new(move |cc| {
         ui::style(&cc.egui_ctx);
-        Ok(Box::new(App::new(page)))
+        let mut app = App::new(page_of(&key));
+        app.focus = Some(work::watch_focus(cc.egui_ctx.clone(), its));
+        app.resume_work();
+        if app.cfg.app.update_checks || key == UPDATE {
+            app.check_updates();
+        }
+        Ok(Box::new(app))
     });
     if let Err(e) = eframe::run_native(TITLE, options, creator) {
         crate::log!("settings panel failed: {e}");
     }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
     // A capture left open must not keep the shortcuts off.
     #[cfg(unix)]
     crate::ipc::send(crate::ipc::Command::Resume);
     // Without a tray icon, closing the panel quits hasty, as in Handy.
     crate::ipc::send(crate::ipc::Command::PanelClosed);
+    work::finish();
 }
 
 /// Whether `hasty settings <key>` names a page (or an older alias).
@@ -705,7 +728,10 @@ mod tests {
             app.page = page;
             for _ in 0..2 {
                 let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(940.0, 4000.0))), ..Default::default() };
-                let mut out = ctx.run_ui(input, |ui| app.draw_page(ui));
+                let mut out = ctx.run_ui(input, |ui| {
+                    app.footer(ui);
+                    app.draw_page(ui);
+                });
                 out.textures_delta.clear();
                 let Some(tree) = out.platform_output.accesskit_update else { continue };
                 unnamed.clear();
