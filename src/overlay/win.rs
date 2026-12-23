@@ -258,30 +258,36 @@ fn paint(f: &Frame, b: &Bitmap, text: &Text) {
     }
 }
 
+/// Lends the pill to `f` with the lock free meanwhile: showing or moving the
+/// window sends it messages, which come back to `wndproc` before the call ends.
+fn with_pill(f: impl FnOnce(&mut Option<Pill>)) -> LRESULT {
+    let lock = || PILL.lock().unwrap_or_else(|p| p.into_inner());
+    let mut pill = lock().take();
+    f(&mut pill);
+    *lock() = pill;
+    LRESULT(0)
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let mut pill = PILL.lock().unwrap_or_else(|p| p.into_inner());
-    let point = || ((lp.0 & 0xffff) as i16 as f32, (lp.0 >> 16 & 0xffff) as i16 as f32);
     match msg {
-        WM_STATE => {
+        WM_STATE => with_pill(|pill| {
             let st = state();
             let _ = KillTimer(Some(hwnd), TIMER_NOTICE);
             if st == State::Hidden {
                 let _ = KillTimer(Some(hwnd), TIMER);
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 *pill = None;
-                return LRESULT(0);
+                return;
             }
             if pill.is_none() {
                 SetTimer(Some(hwnd), TIMER, 40, None);
             }
-            let p = pill.get_or_insert_with(Pill::new);
-            p.show(hwnd);
+            pill.get_or_insert_with(Pill::new).show(hwnd);
             let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
             if st == State::Notice {
                 SetTimer(Some(hwnd), TIMER_NOTICE, notice_time().as_millis() as u32, None);
             }
-            LRESULT(0)
-        }
+        }),
         WM_TIMER if wp.0 == TIMER_NOTICE => {
             let _ = KillTimer(Some(hwnd), TIMER_NOTICE);
             if state() == State::Notice {
@@ -289,45 +295,63 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             LRESULT(0)
         }
-        WM_TIMER => {
-            if let Some(p) = pill.as_mut() {
-                if state() == State::Recording {
-                    p.levels.rotate_left(1);
-                    p.levels[BARS - 1] = crate::audio::level();
-                }
-                // Layered windows get no message when the pointer leaves.
-                let (mut at, mut rc) = (POINT::default(), RECT::default());
-                let _ = GetCursorPos(&mut at);
-                let _ = GetWindowRect(hwnd, &mut rc);
-                let inside = (rc.left..rc.right).contains(&at.x) && (rc.top..rc.bottom).contains(&at.y);
-                p.pointer = inside.then(|| ((at.x - rc.left) as f32 / p.scale, (at.y - rc.top) as f32 / p.scale));
-                p.show(hwnd);
+        WM_TIMER => with_pill(|pill| {
+            let Some(p) = pill else { return };
+            if state() == State::Recording {
+                p.levels.rotate_left(1);
+                p.levels[BARS - 1] = crate::audio::level();
             }
-            LRESULT(0)
-        }
-        WM_LBUTTONDOWN => {
-            if let Some(p) = pill.as_ref() {
-                let (x, y) = point();
-                let on_close = p.frame(&Text::new(p.scale)).on_close(x / p.scale, y / p.scale);
-                if state() == State::Notice {
-                    set(State::Hidden);
-                } else if on_close {
-                    ipc::dispatch(ipc::Command::Cancel);
-                }
+            // Layered windows get no message when the pointer leaves.
+            let (mut at, mut rc) = (POINT::default(), RECT::default());
+            let _ = GetCursorPos(&mut at);
+            let _ = GetWindowRect(hwnd, &mut rc);
+            let inside = (rc.left..rc.right).contains(&at.x) && (rc.top..rc.bottom).contains(&at.y);
+            p.pointer = inside.then(|| ((at.x - rc.left) as f32 / p.scale, (at.y - rc.top) as f32 / p.scale));
+            p.show(hwnd);
+        }),
+        WM_LBUTTONDOWN => with_pill(|pill| {
+            let Some(p) = pill else { return };
+            let (x, y) = ((lp.0 & 0xffff) as i16 as f32, (lp.0 >> 16 & 0xffff) as i16 as f32);
+            let on_close = p.frame(&Text::new(p.scale)).on_close(x / p.scale, y / p.scale);
+            if state() == State::Notice {
+                set(State::Hidden);
+            } else if on_close {
+                ipc::dispatch(ipc::Command::Cancel);
             }
-            LRESULT(0)
-        }
+        }),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        _ => {
-            drop(pill);
-            DefWindowProcW(hwnd, msg, wp, lp)
-        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The real window: shows, moves on and hides, all without hanging.
+    #[test]
+    fn shows_and_hides() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || unsafe {
+            create();
+            let hwnd = HWND(HWND_.load(Ordering::Relaxed) as _);
+            for st in [State::Recording, State::Transcribing, State::Hidden] {
+                set(st);
+                let until = Instant::now() + std::time::Duration::from_millis(200);
+                while Instant::now() < until {
+                    let mut msg = MSG::default();
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&msg);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                // Not IsWindowVisible, which is false on a desktop nobody sees.
+                let _ = tx.send(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0);
+            }
+        });
+        let next = || rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the window hangs");
+        assert_eq!([next(), next(), next()], [true, true, false]);
+    }
 
     /// Draws the pill off screen: opaque inside, clear at the corners, with
     /// text on it. HASTY_PILL_SHOTS names a folder to keep the pictures in.
