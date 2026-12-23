@@ -92,13 +92,14 @@ keep_recordings = "preserve_limit"
 
 [app]
 show_tray_icon = true      # when hidden, run hasty again to open the settings
-log_level = "info"         # error | info | debug
+log_level = "info"         # error | warn | info | debug | trace
 theme = "system"           # settings panel: system | light | dark
 language = "auto"          # UI language: auto | en | pt | es | ...
 start_hidden = true        # false opens the settings at every start
 update_checks = true       # look for a new release once a day
 show_whats_new = true      # open the release notes after an update
 experimental = false       # show experimental settings
+debug_mode = false         # show the Debug page (Ctrl+Shift+D in the settings)
 onboarded = false          # the first-run welcome was shown
 
 [post_process]

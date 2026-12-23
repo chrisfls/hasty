@@ -1,5 +1,5 @@
-//! Settings panel (egui), laid out like Handy's: General, Models, Advanced,
-//! Post Process, History, Debug and About. It runs as its own process
+//! Settings panel (egui), laid out like Handy's: General, History, Models,
+//! Advanced, Post Process, Debug and About. It runs as its own process
 //! (`hasty settings`), so with the panel closed it costs no memory in the
 //! dictation process. Every change is written to config.toml at once,
 //! keeping the file's comments; the tray process picks it up from there.
@@ -9,6 +9,7 @@ mod debug;
 mod experimental;
 mod general;
 mod history;
+mod icons;
 mod models;
 mod post;
 mod ui;
@@ -19,17 +20,18 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant, SystemTime};
 
-use eframe::egui::{self, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, RichText, Sense, Stroke};
+use eframe::egui::{self, vec2, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke};
 
 use crate::config::Config;
 use crate::{catalog, i18n, util};
-use ui::{p, tr, trf, ACCENT, DANGER, GOOD};
+use icons::Icon;
+use ui::{p, tr, trf, Weight, ACCENT, DANGER, GOOD};
 
 pub const TITLE: &str = "hasty settings"; // no-tr
 
 /// Content column never grows past this, so wide windows stay readable.
 const MAX_W: f32 = 720.0;
-const NAV_W: f32 = 188.0;
+const NAV_W: f32 = 200.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -46,16 +48,17 @@ enum Page {
     Welcome,
 }
 
-/// (page, icon, label, key for `hasty settings <key>`).
-const PAGES: [(Page, &str, &str, &str); 8] = [
-    (Page::General, "⚙", "General", "general"),
-    (Page::Models, "📦", "Models", "models"),
-    (Page::Advanced, "🔧", "Advanced", "advanced"),
-    (Page::PostProcess, "✨", "Post Process", "post"),
-    (Page::History, "🕘", "History", "history"),
-    (Page::Debug, "🐛", "Debug", "debug"),
-    (Page::About, "ℹ", "About", "about"),
-    (Page::Experimental, "🔬", "Experimental", "experimental"),
+/// (page, icon, label, key for `hasty settings <key>`), in Handy's order, with
+/// Experimental, which Handy does not have, before Debug.
+const PAGES: [(Page, Icon, &str, &str); 8] = [
+    (Page::General, icons::MIC, "General", "general"),
+    (Page::History, icons::HISTORY, "History", "history"),
+    (Page::Models, icons::CPU, "Models", "models"),
+    (Page::Advanced, icons::COG, "Advanced", "advanced"),
+    (Page::PostProcess, icons::SPARKLES, "Post Process", "post"),
+    (Page::Experimental, icons::ROCKET, "Experimental", "experimental"),
+    (Page::Debug, icons::FLASK, "Debug", "debug"),
+    (Page::About, icons::INFO, "About", "about"),
 ];
 
 /// Older page keys, still accepted on the command line.
@@ -334,7 +337,7 @@ impl App {
                         ctx.add_font(egui::FontInsert::new(
                             &key,
                             egui::FontData::from_owned(bytes),
-                            vec![egui::InsertFontFamily { family: egui::FontFamily::Proportional, priority: egui::FontPriority::Lowest }],
+                            [FontFamily::Proportional, ui::medium()].map(|family| egui::InsertFontFamily { family, priority: egui::FontPriority::Lowest }).to_vec(),
                         ));
                     }
                 }
@@ -377,19 +380,20 @@ impl App {
         let mut start = false;
         let name = tr(label);
         ui::row(ui, label, desc, |ui| {
-            let reset = ui.add_enabled(*value != def, egui::Button::new("🔄").frame(false).min_size(vec2(26.0, 26.0))); // no-tr
-            if reset.on_hover_text(ui::trf("Reset {{setting}} to default", &[("setting", &name)])).clicked() {
+            if ui::icon_button_if(ui, *value != def, icons::RESET, trf("Reset {{setting}} to default", &[("setting", &name)])).clicked() {
                 *value = def.clone();
             }
             let text = if capturing {
-                RichText::new(tr("Press keys...")).italics().color(ACCENT)
+                RichText::new(tr("Press keys...")).italics().color(ui::ink(ui, ACCENT))
             } else if value.is_empty() {
                 RichText::new("—").weak() // no-tr
             } else {
-                RichText::new(ui::pretty_keys(value)).monospace()
+                RichText::new(ui::pretty_keys(value)).medium()
             };
-            let b = egui::Button::new(text).selected(capturing).min_size(vec2(ui::CTRL_W - 34.0, 30.0));
-            if ui.add(b).clicked() {
+            let shown = format!("{name}: {}", text.text()); // no-tr
+            let b = ui.add(egui::Button::new(text).selected(capturing).min_size(vec2(ui::CTRL_W - 36.0, 30.0)));
+            b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &shown));
+            if b.clicked() {
                 start = true;
             }
         });
@@ -431,7 +435,7 @@ fn custom_models(catalog: &[catalog::Entry]) -> Vec<String> {
 // ----------------------------------------------------------------- window
 
 /// A full-width nav entry with its icon.
-fn nav_item(ui: &mut egui::Ui, selected: bool, icon: &str, text: &str) -> bool {
+fn nav_item(ui: &mut egui::Ui, selected: bool, icon: Icon, text: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let pl = p(ui);
@@ -444,11 +448,13 @@ fn nav_item(ui: &mut egui::Ui, selected: bool, icon: &str, text: &str) -> bool {
         Color32::TRANSPARENT
     };
     ui.painter().rect_filled(rect, 8.0, fill);
+    ui::focus_ring(ui, &resp, rect.shrink(2.0), 6.0);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, text));
     let color = if selected { if dark { Color32::WHITE } else { Color32::from_rgb(0xa8, 0x2e, 0x69) } } else { pl.text };
-    let icon_color = if selected { ACCENT } else { pl.weak };
+    let icon_color = if selected { pl.link } else { pl.weak };
     let (edge, dir, align) = if ui::rtl() { (rect.right_center(), -1.0, Align2::RIGHT_CENTER) } else { (rect.left_center(), 1.0, Align2::LEFT_CENTER) };
-    ui.painter().text(edge + vec2(14.0 * dir, 0.0), align, icon, FontId::proportional(15.0), icon_color);
-    ui.painter().text(edge + vec2(40.0 * dir, 0.0), align, text, FontId::proportional(14.0), color);
+    ui::paint_icon(ui, edge + vec2(21.0 * dir, 0.0), 20.0, icon, icon_color);
+    ui.painter().text(edge + vec2(42.0 * dir, 0.0), align, text, FontId::new(13.5, ui::medium()), color);
     resp.clicked()
 }
 
@@ -517,6 +523,13 @@ impl eframe::App for App {
             self.hotkeys_off = self.capturing.is_some();
             crate::ipc::send(if self.hotkeys_off { crate::ipc::Command::Suspend } else { crate::ipc::Command::Resume });
         }
+        // Debug mode, as in Handy: Ctrl+Shift+D, or Cmd+Shift+D on macOS.
+        if self.capturing.is_none() && ctx.input(|i| i.key_pressed(egui::Key::D) && i.modifiers.command && i.modifiers.shift) {
+            self.cfg.app.debug_mode = !self.cfg.app.debug_mode;
+            if self.page == Page::Debug && !self.cfg.app.debug_mode {
+                self.page = Page::General;
+            }
+        }
         self.pump_downloads(&ctx);
         self.pump_history(&ctx);
         let pl = p(ui);
@@ -538,14 +551,19 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
                     let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-                    ui.painter().rect_filled(r, 6.0, ACCENT);
-                    ui.painter().text(r.center(), Align2::CENTER_CENTER, "h", FontId::proportional(15.0), Color32::WHITE); // no-tr
-                    ui.label(RichText::new("hasty").size(20.0).strong()); // no-tr
+                    ui.painter().rect_filled(r, 6.0, ui::FILL);
+                    ui::paint_icon(ui, r.center(), 15.0, icons::MIC, Color32::WHITE);
+                    ui.label(RichText::new("hasty").size(20.0).medium()); // no-tr
                 });
                 ui.add_space(16.0);
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for (page, icon, name, _) in PAGES {
-                    if page == Page::Experimental && !self.cfg.app.experimental && self.page != page {
+                    let shown = match page {
+                        Page::Experimental => self.cfg.app.experimental,
+                        Page::Debug => self.cfg.app.debug_mode,
+                        _ => true,
+                    };
+                    if !shown && self.page != page {
                         continue;
                     }
                     if nav_item(ui, self.page == page, icon, &tr(name)) {
@@ -573,14 +591,14 @@ impl eframe::App for App {
                         ui.set_width(w);
                         ui.add_space(22.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(self.page_title()).heading().strong());
+                            ui.label(RichText::new(self.page_title()).heading().medium());
                             // A quiet "Saved" that fades out, so changes feel acknowledged.
                             if let Some(at) = self.saved_at {
                                 let age = at.elapsed().as_secs_f32();
                                 if age < 2.0 {
                                     let a = (1.0 - (age - 1.2).max(0.0) / 0.8).clamp(0.0, 1.0);
                                     ui.with_layout(ui::trail(Align::Center), |ui| {
-                                        ui.label(RichText::new(format!("✔ {}", tr("Saved"))).small().color(GOOD.gamma_multiply(a)));
+                                        ui.label(RichText::new(format!("✔ {}", tr("Saved"))).small().color(ui::ink(ui, GOOD).gamma_multiply(a)));
                                     });
                                     ui.ctx().request_repaint();
                                 }
@@ -597,9 +615,9 @@ impl eframe::App for App {
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal(|ui| {
-                                        ui::wrapped(ui, RichText::new(&self.error).color(DANGER), false);
+                                        ui::wrapped(ui, RichText::new(&self.error).color(ui::ink(ui, DANGER)), false);
                                         ui.with_layout(ui::trail(Align::Center), |ui| {
-                                            close = ui.add(egui::Button::new("×").frame(false)).on_hover_text(tr("Close")).clicked(); // no-tr
+                                            close = ui::icon_button(ui, icons::CLOSE, tr("Close")).clicked();
                                         });
                                     });
                                 });
@@ -661,4 +679,50 @@ pub fn known_page(key: &str) -> bool {
 /// The page keys `hasty settings <page>` accepts.
 pub fn page_keys() -> Vec<&'static str> {
     PAGES.iter().map(|(.., k)| *k).chain(["welcome"]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::accesskit::Role;
+
+    /// What a screen reader gets: each control of each page has a name.
+    #[test]
+    fn every_control_has_a_name() {
+        let mut app = App::new(Page::General);
+        app.cfg = Config { post_process: app.cfg.post_process.clone(), ..Config::default() };
+        app.cfg.app.experimental = true;
+        app.cfg.app.debug_mode = true;
+        app.cfg.transcription.spoken_languages = vec!["en".into(), "pt".into()];
+        app.cfg.transcription.custom_words = vec!["Claude".into()]; // no-tr
+        app.history = vec![crate::history::Entry { time: "2026-01-02 03:04:05".into(), text: "Text.".into(), raw: None, post: false, translate: false, file: None }]; // no-tr
+        app.sync_buffers();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(ui::fonts());
+        ctx.enable_accesskit();
+        let (mut unnamed, mut all) = (Vec::new(), Vec::new());
+        for page in [Page::General, Page::Models, Page::Advanced, Page::PostProcess, Page::History, Page::Debug, Page::About, Page::Experimental] {
+            app.page = page;
+            for _ in 0..2 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(940.0, 4000.0))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.draw_page(ui));
+                out.textures_delta.clear();
+                let Some(tree) = out.platform_output.accesskit_update else { continue };
+                unnamed.clear();
+                let labels: HashMap<_, _> = tree.nodes.iter().map(|(id, n)| (*id, n.label().or(n.value()).unwrap_or_default().to_string())).collect();
+                for (_, n) in &tree.nodes {
+                    let control = matches!(
+                        n.role(),
+                        Role::Button | Role::CheckBox | Role::Switch | Role::ComboBox | Role::Slider | Role::SpinButton | Role::TextInput | Role::MultilineTextInput | Role::RadioButton | Role::Link
+                    );
+                    let named = n.label().is_some_and(|l| !l.trim().is_empty()) || n.labelled_by().iter().any(|id| labels.get(id).is_some_and(|l| !l.is_empty()));
+                    if control && !named {
+                        unnamed.push(format!("{:?} {:?} {:?} {:?}", page_keys()[PAGES.iter().position(|p| p.0 == page).unwrap()], n.role(), n.value(), n.bounds()));
+                    }
+                }
+            }
+            all.append(&mut unnamed);
+        }
+        assert!(all.is_empty(), "{all:#?}");
+    }
 }

@@ -7,7 +7,8 @@ use std::time::Duration;
 use eframe::egui::{self, vec2, Align, Align2, Color32, CornerRadius, FontId, RichText, Sense, Stroke};
 
 use super::general::lang_label;
-use super::ui::{self, tr, trf, ACCENT, DANGER, GOOD};
+use super::icons;
+use super::ui::{self, tr, trf, Weight, ACCENT, DANGER, GOOD};
 use super::App;
 use crate::catalog::{self, Entry};
 
@@ -149,7 +150,7 @@ impl App {
         // Search, languages and rescan. The buttons go first, from the end of the
         // line, so the search box takes what is left in any language.
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), ui::trail(Align::Center), |ui| {
-            let rescan = ui.add(egui::Button::new(format!("⟳ {}", tr("Rescan"))).min_size(vec2(80.0, 32.0)));
+            let rescan = ui::button(ui, true, icons::REFRESH, "Rescan", false);
             if rescan.on_hover_text(tr("Rescan for models added to the models folder or Hugging Face cache outside hasty")).clicked() {
                 self.clear_catalog_caches();
                 self.catalog();
@@ -160,7 +161,8 @@ impl App {
                 self.edit_langs = !self.edit_langs;
             }
             let w = ui.available_width().max(120.0);
-            ui.add_sized([w, 32.0], egui::TextEdit::singleline(&mut self.model_search).hint_text(format!("🔍 {}", tr("Search models"))).margin(vec2(10.0, 7.0)));
+            let r = ui.add_sized([w, 32.0], egui::TextEdit::singleline(&mut self.model_search).hint_text(tr("Search models")).margin(vec2(10.0, 7.0)));
+            ui::label(r, Some(tr("Search models")));
         });
         ui.add_space(10.0);
         if self.edit_langs {
@@ -242,7 +244,7 @@ impl App {
                 if fits.len() > FIRST_FITS && q.is_empty() {
                     ui.separator();
                     let label = if self.show_more { tr("Show fewer") } else { trf("Show {{count}} more", &[("count", &(fits.len() - FIRST_FITS).to_string())]) };
-                    if ui.add(egui::Button::new(RichText::new(label).color(ACCENT)).frame(false)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(label).color(ui::ink(ui, ACCENT))).frame(false)).clicked() {
                         self.show_more = !self.show_more;
                     }
                 }
@@ -327,7 +329,7 @@ fn model_row(ui: &mut egui::Ui, e: &Entry, st: &RowState) -> Option<Act> {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(RichText::new(&e.name).strong().size(15.0));
+                ui.label(RichText::new(&e.name).medium().size(15.0));
                 for r in &st.roles {
                     let label = match *r {
                         "best" => "Recommended",
@@ -345,7 +347,7 @@ fn model_row(ui: &mut egui::Ui, e: &Entry, st: &RowState) -> Option<Act> {
                         .on_hover_text(tr("Shows your words in the Live overlay while you talk, then types them when you stop"));
                 }
                 if e.caps.translate {
-                    ui::chip(ui, "Translates", Color32::from_rgb(150, 110, 220)).on_hover_text(tr("Can turn what you say into English text. Turn it on in settings"));
+                    ui::chip(ui, "Translates", Color32::from_rgb(124, 84, 196)).on_hover_text(tr("Can turn what you say into English text. Turn it on in settings"));
                 }
             });
             if !e.description.is_empty() {
@@ -361,7 +363,7 @@ fn model_row(ui: &mut egui::Ui, e: &Entry, st: &RowState) -> Option<Act> {
         });
         ui.with_layout(ui::trail(Align::Center), |ui| {
             if let Some((frac, verifying, then_use)) = st.download {
-                if ui::icon_button(ui, "×", trf("Stop downloading {{name}}", &[("name", &e.name)])).clicked() { // no-tr
+                if ui::icon_button(ui, icons::CLOSE, trf("Stop downloading {{name}}", &[("name", &e.name)])).clicked() {
                     act = Some(Act::Cancel(e.id.clone()));
                 }
                 let pct = format!("{:.0}", frac * 100.0);
@@ -385,12 +387,12 @@ fn model_row(ui: &mut egui::Ui, e: &Entry, st: &RowState) -> Option<Act> {
                 if ui.button(tr("Cancel")).clicked() {
                     act = Some(Act::KeepIt);
                 }
-                if ui.add(egui::Button::new(RichText::new(tr("Delete")).color(Color32::WHITE)).fill(DANGER)).on_hover_text(what.clone()).clicked() {
+                if ui.add(egui::Button::new(RichText::new(tr("Delete")).color(Color32::WHITE)).fill(ui::DANGER_FILL)).on_hover_text(what.clone()).clicked() {
                     act = Some(Act::Delete(Some(e.clone()), String::new()));
                 }
-                ui::wrapped(ui, RichText::new(what).small().color(DANGER), false);
+                ui::wrapped(ui, RichText::new(what).small().color(ui::ink(ui, DANGER)), false);
             } else if e.installed() {
-                if !e.in_hf_cache_only() && ui::icon_button(ui, "🗑", trf("Delete {{name}}", &[("name", &e.name)])).clicked() { // no-tr
+                if !e.in_hf_cache_only() && ui::icon_button(ui, icons::TRASH, trf("Delete {{name}}", &[("name", &e.name)])).clicked() {
                     act = Some(Act::AskDelete(e.id.clone()));
                 }
                 if !selected && ui.button(tr("Use")).clicked() {
@@ -428,7 +430,7 @@ fn custom_row(ui: &mut egui::Ui, path: &str, model: &str, confirm: bool) -> Opti
         ui::column(ui, |ui| {
             ui.set_width((ui.available_width() - 210.0).max(200.0));
             ui.horizontal(|ui| {
-                ui.label(RichText::new(ui::short_model(path)).strong().size(15.0));
+                ui.label(RichText::new(ui::short_model(path)).medium().size(15.0));
                 ui::chip(ui, "Custom", Color32::from_rgb(150, 150, 160));
                 if selected {
                     ui::chip(ui, "Active", GOOD);
@@ -442,11 +444,11 @@ fn custom_row(ui: &mut egui::Ui, path: &str, model: &str, confirm: bool) -> Opti
                 if ui.button(tr("Cancel")).clicked() {
                     act = Some(Act::KeepIt);
                 }
-                if ui.add(egui::Button::new(RichText::new(tr("Delete")).color(Color32::WHITE)).fill(DANGER)).clicked() {
+                if ui.add(egui::Button::new(RichText::new(tr("Delete")).color(Color32::WHITE)).fill(ui::DANGER_FILL)).clicked() {
                     act = Some(Act::Delete(None, path.to_string()));
                 }
             } else {
-                if Path::new(path).is_absolute() && ui::icon_button(ui, "🗑", trf("Delete {{name}}", &[("name", &name)])).clicked() { // no-tr
+                if Path::new(path).is_absolute() && ui::icon_button(ui, icons::TRASH, trf("Delete {{name}}", &[("name", &name)])).clicked() {
                     act = Some(Act::AskDelete(path.to_string()));
                 }
                 if !selected && ui.button(tr("Use")).clicked() {
@@ -465,10 +467,10 @@ pub(super) fn grade_badge(ui: &mut egui::Ui, e: &Entry, langs: &[String]) {
     let color = if all == "?" || all == "—" { ui::weak(ui) } else { grade_color(&all) }; // no-tr
     let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 20.0), Sense::hover());
     ui.painter().rect(rect, 5.0, color.gamma_multiply(0.16), Stroke::new(1.0, color.gamma_multiply(0.6)), egui::StrokeKind::Inside);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, &all, FontId::proportional(12.5), color);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, &all, FontId::new(12.5, ui::medium()), ui::ink(ui, color));
     resp.on_hover_ui(|ui| {
         ui.set_max_width(320.0);
-        ui.label(RichText::new(trf("Accuracy in your languages: {{grade}}", &[("grade", &all)])).strong());
+        ui.label(RichText::new(trf("Accuracy in your languages: {{grade}}", &[("grade", &all)])).medium());
         for (l, g) in &gs {
             let name = lang_label(l);
             let line = match g.as_str() {
@@ -499,7 +501,7 @@ pub(super) fn speed_bars(ui: &mut egui::Ui, e: &Entry, cpu: bool) {
     }
     resp.on_hover_ui(|ui| match (level, secs) {
         (Some(l), Some(s)) => {
-            ui.label(RichText::new(trf("Speed: {{speed}}", &[("speed", &tr(SPEED_NAMES[l]))])).strong());
+            ui.label(RichText::new(trf("Speed: {{speed}}", &[("speed", &tr(SPEED_NAMES[l]))])).medium());
             let words = if e.caps.streaming { SPEED_WORDS_PREVIEW[l] } else { SPEED_WORDS[l] };
             ui.label(format!("{} ({:.1} s)", tr(words), s));
         }
@@ -514,7 +516,7 @@ fn legend(ui: &mut egui::Ui, cpu: bool) {
     egui::CollapsingHeader::new(RichText::new(tr("How models are graded")).color(ui::weak(ui))).id_salt("legend").show(ui, |ui| {
         ui::panel_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(tr("Accuracy")).strong());
+            ui.label(RichText::new(tr("Accuracy")).medium());
             ui::note(ui, "For each of your languages: how many words a model got wrong in our test recordings.");
             let ranges = [
                 trf("under {{max}}%", &[("max", "5")]),
@@ -525,14 +527,14 @@ fn legend(ui: &mut egui::Ui, cpu: bool) {
             ];
             egui::Grid::new("grades").num_columns(3).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
                 for ((l, meaning, c), range) in GRADES.iter().zip(ranges) {
-                    ui.label(RichText::new(*l).strong().color(*c));
+                    ui.label(RichText::new(*l).medium().color(ui::ink(ui, *c)));
                     ui.label(RichText::new(range).small().color(ui::weak(ui)));
                     ui.label(RichText::new(tr(meaning)).small());
                     ui.end_row();
                 }
             });
             ui.add_space(8.0);
-            ui.label(RichText::new(tr("Speed")).strong());
+            ui.label(RichText::new(tr("Speed")).medium());
             ui::note(
                 ui,
                 if cpu {
@@ -552,7 +554,7 @@ fn legend(ui: &mut egui::Ui, cpu: bool) {
             ];
             egui::Grid::new("speeds").num_columns(2).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
                 for (name, range) in SPEED_NAMES.iter().zip(ranges).rev() {
-                    ui.label(RichText::new(tr(name)).strong());
+                    ui.label(RichText::new(tr(name)).medium());
                     ui.label(RichText::new(range).small().color(ui::weak(ui)));
                     ui.end_row();
                 }

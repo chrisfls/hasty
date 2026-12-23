@@ -143,7 +143,7 @@ pub struct History {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct App {
     pub show_tray_icon: bool,
-    /// error | info | debug
+    /// error | warn | info | debug | trace
     pub log_level: String,
     /// Settings panel colours: system | light | dark
     pub theme: String,
@@ -154,6 +154,8 @@ pub struct App {
     pub update_checks: bool,
     pub show_whats_new: bool,
     pub experimental: bool,
+    /// Shows the Debug page (Ctrl+Shift+D in the settings).
+    pub debug_mode: bool,
     /// Set once the first-run welcome was shown.
     pub onboarded: bool,
 }
@@ -454,7 +456,7 @@ pub const CHOICES: &[(&str, &[&str])] = &[
     ("feedback.overlay_position", &["top", "bottom", "none"]),
     ("feedback.overlay_style", &["live", "minimal", "none"]),
     ("history.keep_recordings", &["never", "forever", "preserve_limit", "3d", "2w", "3m"]),
-    ("app.log_level", &["error", "info", "debug"]),
+    ("app.log_level", &["error", "warn", "info", "debug", "trace"]),
     ("app.theme", &["system", "light", "dark"]),
 ];
 

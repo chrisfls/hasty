@@ -6,18 +6,19 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, RichText, Sense, Stroke};
 
-use super::ui::{self, tr, trf, ACCENT, CTRL_W, DANGER, GOOD};
+use super::icons::{self, Icon};
+use super::ui::{self, tr, trf, Weight, ACCENT, CTRL_W, DANGER, GOOD};
 use super::App;
 use crate::config::{Prompt, Provider};
 
 const TILE_H: f32 = 64.0;
 const TILE_MIN_W: f32 = 150.0;
 
-fn kind_icon(kind: &str) -> &'static str {
+fn kind_icon(kind: &str) -> Icon {
     match kind {
-        "command" => ">_", // no-tr
-        "anthropic" => "✳",
-        _ => "☁",
+        "command" => icons::TERMINAL,
+        "anthropic" => icons::ASTERISK,
+        _ => icons::CLOUD,
     }
 }
 
@@ -32,7 +33,7 @@ fn tile_detail(p: &Provider) -> String {
     }
 }
 
-const PROMPT_COLOR: Color32 = Color32::from_rgb(150, 110, 220);
+const PROMPT_COLOR: Color32 = Color32::from_rgb(124, 84, 196);
 
 /// Whether `p` gets the transcript only through ${output} in the prompt
 /// (commands also get HASTY_TRANSCRIPT; structured output sends it apart).
@@ -65,7 +66,8 @@ fn provider_problem(p: &Provider) -> Option<String> {
 fn prompt_layout(ui: &egui::Ui, text: &str, wrap: f32) -> std::sync::Arc<egui::Galley> {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let plain = egui::TextFormat::simple(font.clone(), ui.visuals().text_color());
-    let tag = egui::TextFormat { background: ACCENT.gamma_multiply(0.22), color: ACCENT, ..egui::TextFormat::simple(font, ACCENT) };
+    let ink = ui::ink(ui, ACCENT);
+    let tag = egui::TextFormat { background: ACCENT.gamma_multiply(0.22), ..egui::TextFormat::simple(font, ink) };
     let mut job = egui::text::LayoutJob::default();
     let mut rest = text;
     while let Some(i) = rest.find("${output}") {
@@ -137,10 +139,14 @@ impl App {
         if !on {
             ui::note(ui, "Off: transcripts are pasted as spoken. The settings below apply once you turn it on.");
         } else if problems.is_empty() {
-            ui.label(RichText::new(format!("✔ {}", tr("Ready: every transcript goes through this before it is pasted."))).small().color(GOOD));
+            ui.label(RichText::new(format!("✔ {}", tr("Ready: text dictated with the post-processing hotkey goes through this before it is pasted."))).small().color(ui::ink(ui, GOOD)));
         }
         for p in &problems {
-            ui.label(RichText::new(format!("⚠ {p}")).small().color(if on { DANGER } else { ui::weak(ui) }));
+            let color = if on { ui::ink(ui, DANGER) } else { ui::weak(ui) };
+            ui.horizontal(|ui| {
+                ui::icon(ui, icons::WARNING, 14.0, color);
+                ui.add(egui::Label::new(RichText::new(p).small().color(color)).wrap());
+            });
         }
         ui.add_space(10.0);
     }
@@ -258,7 +264,7 @@ impl App {
             let p = &mut pp.providers[i];
             if let Some(problem) = provider_problem(p) {
                 ui.add_space(8.0);
-                ui.label(RichText::new(format!("⚠ {problem}")).small().color(DANGER));
+                ui.label(RichText::new(format!("⚠ {problem}")).small().color(ui::ink(ui, DANGER)));
                 ui.add_space(2.0);
             }
             // Name, kept unique and followed by the selection.
@@ -298,6 +304,7 @@ impl App {
                                 .desired_width(f32::INFINITY)
                                 .margin(vec2(8.0, 6.0)),
                         );
+                        let r = ui::label(r, None);
                         if r.changed() {
                             p.command = self.command.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
                         }
@@ -305,30 +312,31 @@ impl App {
                 );
             } else {
                 let anthropic = p.kind == "anthropic";
-                ui::row(ui, "Base URL", "API base URL for the selected provider. Only the custom provider can be edited.", |ui| {
+                ui::row(ui, "Base URL", "API base URL for the selected provider.", |ui| {
                     let hint = if anthropic { "https://api.anthropic.com/v1" } else { "https://api.openai.com/v1" }; // no-tr
                     ui::text_field(ui, &mut p.base_url, hint);
                 });
                 ui::row(ui, "API Key", "API key for the selected provider. %ENV_VAR% reads it from the environment.", |ui| {
-                    let eye = if self.show_key { "🙈" } else { "👁" }; // no-tr
+                    let eye = if self.show_key { icons::EYE_OFF } else { icons::EYE };
                     let tip = if self.show_key { tr("Hide") } else { tr("Show") };
                     if ui::icon_button(ui, eye, tip).clicked() {
                         self.show_key = !self.show_key;
                     }
-                    ui.add_sized(
-                        [CTRL_W - 34.0, 30.0],
+                    let r = ui.add_sized(
+                        [CTRL_W - 36.0, 30.0],
                         egui::TextEdit::singleline(&mut p.api_key).password(!self.show_key).hint_text("sk-...").margin(vec2(8.0, 6.0)), // no-tr
                     );
+                    ui::label(r, None);
                 });
                 let busy = self.models_rx.is_some();
                 let list = &self.provider_models;
                 ui::row(ui, "Model", "Choose a model exposed by the selected provider.", |ui| {
-                    let refresh = if busy { ui.add(egui::Spinner::new()) } else { ui::icon_button(ui, "🔄", tr("Refresh models")) }; // no-tr
+                    let refresh = if busy { ui.add(egui::Spinner::new()) } else { ui::icon_button(ui, icons::REFRESH, tr("Refresh models")) };
                     if refresh.clicked() && !busy {
                         fetch = true;
                     }
                     let hint = if list.is_empty() { tr("Type a model name") } else { tr("Search or select a model") };
-                    let field_w = if list.is_empty() { CTRL_W - 34.0 } else { CTRL_W - 70.0 };
+                    let field_w = if list.is_empty() { CTRL_W - 36.0 } else { CTRL_W - 72.0 };
                     if !list.is_empty() {
                         // The list, narrowed by what is typed in the field.
                         ui.menu_button("▾", |ui| { // no-tr
@@ -350,7 +358,7 @@ impl App {
                             });
                         });
                     }
-                    ui.add_sized([field_w, 30.0], egui::TextEdit::singleline(&mut p.model).hint_text(hint).margin(vec2(8.0, 6.0)));
+                    ui::label(ui.add_sized([field_w, 30.0], egui::TextEdit::singleline(&mut p.model).hint_text(hint).margin(vec2(8.0, 6.0))), None);
                 });
                 if !anthropic {
                     ui::toggle(
@@ -408,7 +416,7 @@ impl App {
             let pp = &mut self.cfg.post_process;
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("Selected Prompt")).strong());
+                ui.label(RichText::new(tr("Selected Prompt")).medium());
                 ui::info(ui, &tr("Select a template for refining transcriptions or create a new one. Use ${output} inside the prompt text to reference the captured transcript."));
             });
             ui.add_space(4.0);
@@ -417,7 +425,7 @@ impl App {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 for p in &pp.prompts {
                     let on = !self.creating && p.name == pp.selected_prompt;
-                    let text = if on { RichText::new(&p.name).color(Color32::WHITE).strong() } else { RichText::new(&p.name) };
+                    let text = if on { RichText::new(&p.name).color(Color32::WHITE).medium() } else { RichText::new(&p.name) };
                     let mut b = egui::Button::new(text).corner_radius(CornerRadius::same(14)).min_size(vec2(0.0, 28.0));
                     if on {
                         b = b.fill(PROMPT_COLOR);
@@ -426,7 +434,7 @@ impl App {
                         pp.selected_prompt = p.name.clone();
                     }
                 }
-                let new = egui::Button::new(RichText::new(format!("+ {}", tr("Create New Prompt"))).color(PROMPT_COLOR))
+                let new = egui::Button::new(RichText::new(format!("+ {}", tr("Create New Prompt"))).color(ui::ink(ui, PROMPT_COLOR)))
                     .corner_radius(CornerRadius::same(14))
                     .min_size(vec2(0.0, 28.0))
                     .fill(Color32::TRANSPARENT)
@@ -444,16 +452,17 @@ impl App {
             }
             ui::divider(ui);
             ui.add_space(10.0);
-            ui.label(RichText::new(tr("Prompt Label")).strong());
-            ui.add(egui::TextEdit::singleline(&mut self.draft_name).hint_text(tr("Enter prompt name")).desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
+            ui.label(RichText::new(tr("Prompt Label")).medium());
+            let r = ui.add(egui::TextEdit::singleline(&mut self.draft_name).hint_text(tr("Enter prompt name")).desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
+            ui::label(r, Some(tr("Prompt Label")));
             ui.add_space(6.0);
             let mut insert = false;
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("Prompt Instructions")).strong());
+                ui.label(RichText::new(tr("Prompt Instructions")).medium());
                 ui.with_layout(ui::trail(Align::Center), |ui| {
                     let n = self.draft_text.chars().count();
                     ui.label(RichText::new(trf("{{count}} characters", &[("count", &n.to_string())])).small().color(ui::weak(ui)));
-                    let b = egui::Button::new(RichText::new(format!("+ {}", tr("Insert ${output}"))).small().color(ACCENT)).frame(false);
+                    let b = egui::Button::new(RichText::new(format!("+ {}", tr("Insert ${output}"))).small().color(ui::ink(ui, ACCENT))).frame(false);
                     insert = ui.add(b).on_hover_text(tr("Where the transcript goes in the prompt")).clicked();
                 });
             });
@@ -465,6 +474,7 @@ impl App {
                 .margin(vec2(8.0, 6.0))
                 .layouter(&mut layouter)
                 .show(ui);
+            ui::label(edit.response.response.clone(), Some(tr("Prompt Instructions")));
             if insert {
                 // At the cursor, or at the end when the field never had focus.
                 let at = edit.cursor_range.map(|c| c.primary.index.0).unwrap_or(self.draft_text.chars().count());
@@ -475,18 +485,18 @@ impl App {
             if self.draft_text.contains("${output}") || !drops {
                 ui::note(ui, "Tip: Use ${output} to insert the transcribed text in your prompt.");
             } else {
-                ui.label(RichText::new(format!("⚠ {}", tr("The prompt has no ${output}, so the transcript is not sent"))).small().color(DANGER));
+                ui.label(RichText::new(format!("⚠ {}", tr("The prompt has no ${output}, so the transcript is not sent"))).small().color(ui::ink(ui, DANGER)));
             }
             let name = self.draft_name.trim().to_string();
             let clash = pp.prompts.iter().any(|p| p.name == name && (self.creating || p.name != pp.selected_prompt));
             if clash {
-                ui.label(RichText::new(trf("\"{{word}}\" already exists", &[("word", &name)])).small().color(DANGER));
+                ui.label(RichText::new(trf("\"{{word}}\" already exists", &[("word", &name)])).small().color(ui::ink(ui, DANGER)));
             }
             let valid = !name.is_empty() && !self.draft_text.trim().is_empty() && !clash;
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if self.creating {
-                    if ui.add_enabled(valid, egui::Button::new(RichText::new(tr("Create Prompt")).color(Color32::WHITE).strong()).fill(ACCENT)).clicked() {
+                    if ui.add_enabled(valid, egui::Button::new(RichText::new(tr("Create Prompt")).color(Color32::WHITE).medium()).fill(ui::FILL)).clicked() {
                         update = true;
                     }
                     if ui.button(tr("Cancel")).clicked() {
@@ -495,7 +505,7 @@ impl App {
                 } else {
                     let cur = pp.prompts.iter().find(|p| p.name == pp.selected_prompt);
                     let dirty = cur.is_some_and(|p| p.name != name || p.text != self.draft_text);
-                    if ui.add_enabled(valid && dirty, egui::Button::new(RichText::new(tr("Update Prompt")).color(Color32::WHITE).strong()).fill(ACCENT)).clicked() {
+                    if ui.add_enabled(valid && dirty, egui::Button::new(RichText::new(tr("Update Prompt")).color(Color32::WHITE).medium()).fill(ui::FILL)).clicked() {
                         update = true;
                     }
                     if dirty && ui.button(tr("Cancel")).clicked() {
@@ -549,9 +559,9 @@ impl App {
                 ui::chip(ui, provider, ACCENT);
                 ui::chip(ui, prompt, PROMPT_COLOR);
                 ui.with_layout(ui::trail(Align::Center), |ui| {
-                    let label = if running { tr("Running...") } else { format!("▶ {}", tr("Run")) };
+                    let label = if running { tr("Running...") } else { tr("Run") };
                     let can = !running && !self.test_input.trim().is_empty();
-                    let b = ui.add_enabled(can, egui::Button::new(RichText::new(label).color(Color32::WHITE).strong()).fill(ACCENT));
+                    let b = ui::button(ui, can, icons::PLAY, label, true);
                     let keys = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
                     if (b.on_hover_text("Ctrl+Enter").clicked() || keys) && can { // no-tr
                         run = true;
@@ -571,16 +581,17 @@ impl App {
                 ui::column(ui, |ui| {
                     ui.set_width(w);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(tr("Before")).small().strong().color(ui::weak(ui)));
+                        ui.label(RichText::new(tr("Before")).small().medium().color(ui::weak(ui)));
                     });
-                    ui.add(egui::TextEdit::multiline(&mut self.test_input).desired_rows(6).desired_width(w).margin(vec2(8.0, 6.0)));
+                    let r = ui.add(egui::TextEdit::multiline(&mut self.test_input).desired_rows(6).desired_width(w).margin(vec2(8.0, 6.0)));
+                    ui::label(r, Some(tr("Before")));
                 });
                 ui::column(ui, |ui| {
                     ui.set_width(w);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(tr("After")).small().strong().color(ui::weak(ui)));
+                        ui.label(RichText::new(tr("After")).small().medium().color(ui::weak(ui)));
                         if let Some((r, secs)) = &self.test_output {
-                            let c = if r.is_ok() { GOOD } else { DANGER };
+                            let c = ui::ink(ui, if r.is_ok() { GOOD } else { DANGER });
                             ui.label(RichText::new(format!("{secs:.1} s")).small().color(c)); // no-tr
                         }
                     });
@@ -604,6 +615,10 @@ impl App {
 
 /// One stage of the pipeline: a caption over a tinted pill.
 fn step(ui: &mut egui::Ui, caption: &str, value: &str, color: Color32) {
+    let wide = |text: String, size: f32| ui.painter().layout_no_wrap(text, FontId::new(size, ui::medium()), color).size().x;
+    if wide(caption.to_uppercase(), 10.0).max(wide(value.into(), 13.5)) + 24.0 > ui.available_size_before_wrap().x {
+        ui.end_row();
+    }
     egui::Frame::new()
         .fill(color.gamma_multiply(0.14))
         .stroke(Stroke::new(1.0, color.gamma_multiply(0.35)))
@@ -611,9 +626,11 @@ fn step(ui: &mut egui::Ui, caption: &str, value: &str, color: Color32) {
         .inner_margin(Margin::symmetric(10, 5))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             ui::column(ui, |ui| {
-                ui.label(RichText::new(caption.to_uppercase()).size(9.5).color(color.gamma_multiply(0.85)));
-                ui.label(RichText::new(value).strong().color(color));
+                let ink = ui::ink(ui, color);
+                ui.label(RichText::new(caption.to_uppercase()).size(10.0).color(ink));
+                ui.label(RichText::new(value).medium().color(ink));
             });
         });
 }
@@ -643,17 +660,20 @@ fn provider_tile(ui: &mut egui::Ui, w: f32, p: &Provider, selected: bool) -> boo
     };
     let stroke = if selected { Stroke::new(1.5, ACCENT) } else { Stroke::new(1.0, pl.stroke) };
     ui.painter().rect(rect, CornerRadius::same(9), fill, stroke, egui::StrokeKind::Inside);
+    ui::focus_ring(ui, &resp, rect, 9.0);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, format!("{}, {}", p.name, tile_detail(p))));
     let rtl = ui::rtl();
     let badge_x = if rtl { rect.right() - 36.0 } else { rect.left() + 10.0 };
     let badge = egui::Rect::from_min_size(egui::pos2(badge_x, rect.top() + 12.0), vec2(26.0, 26.0));
     let bc = if selected { ACCENT } else { pl.weak };
     ui.painter().rect_filled(badge, 6.0, bc.gamma_multiply(0.18));
-    ui.painter().text(badge.center(), Align2::CENTER_CENTER, kind_icon(&p.kind), FontId::monospace(11.5), bc);
+    ui::paint_icon(ui, badge.center(), 16.0, kind_icon(&p.kind), ui::ink(ui, bc));
     let max_w = rect.width() - 26.0 - 26.0;
     // Text starts after the badge: right of it, or left of it in RTL.
     let at = |g: &std::sync::Arc<egui::Galley>| if rtl { badge.left() - 8.0 - g.size().x } else { badge.right() + 8.0 };
-    let name = ui.painter().layout(p.name.clone(), FontId::proportional(13.5), pl.text, max_w);
-    let name = elide(ui, &p.name, FontId::proportional(13.5), pl.text, max_w).unwrap_or(name);
+    let font = FontId::new(13.5, ui::medium());
+    let name = ui.painter().layout(p.name.clone(), font.clone(), pl.text, max_w);
+    let name = elide(ui, &p.name, font, pl.text, max_w).unwrap_or(name);
     ui.painter().galley(egui::pos2(at(&name), rect.top() + 13.0), name, pl.text);
     let detail = tile_detail(p);
     if let Some(g) = elide(ui, &detail, FontId::proportional(11.5), pl.weak, max_w) {
@@ -661,8 +681,8 @@ fn provider_tile(ui: &mut egui::Ui, w: f32, p: &Provider, selected: bool) -> boo
     }
     if selected {
         let c = if rtl { rect.left_top() + vec2(12.0, 12.0) } else { rect.right_top() + vec2(-12.0, 12.0) };
-        ui.painter().circle_filled(c, 7.0, ACCENT);
-        ui.painter().text(c, Align2::CENTER_CENTER, "✔", FontId::proportional(9.0), Color32::WHITE); // no-tr
+        ui.painter().circle_filled(c, 7.0, ui::FILL);
+        ui::paint_icon(ui, c, 9.0, icons::CHECK, Color32::WHITE);
     }
     resp.on_hover_text(&p.name).clicked()
 }
@@ -681,7 +701,9 @@ fn add_tile(ui: &mut egui::Ui, w: f32) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(w, TILE_H), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let pl = ui::p(ui);
-    let c = if resp.hovered() { ACCENT } else { pl.weak };
+    let c = if resp.hovered() { pl.link } else { pl.weak };
+    ui::focus_ring(ui, &resp, rect, 9.0);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Add provider")));
     ui.painter().rect_stroke(rect.shrink(0.5), CornerRadius::same(9), Stroke::new(1.0, c.gamma_multiply(0.7)), egui::StrokeKind::Inside);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, format!("+ {}", tr("Add provider")), FontId::proportional(13.0), c);
     resp.clicked()
@@ -712,13 +734,13 @@ fn after_box(ui: &mut egui::Ui, w: f32, running: bool, out: Option<&Result<Strin
                 Some(Ok(t)) => {
                     ui::wrapped(ui, t, true);
                     ui.with_layout(Layout::bottom_up(ui::end()), |ui| {
-                        if ui::icon_button(ui, "📋", tr("Copy")).clicked() { // no-tr
+                        if ui::icon_button(ui, icons::COPY, tr("Copy")).clicked() {
                             ui.ctx().copy_text(t.clone());
                         }
                     });
                 }
                 Some(Err(e)) => {
-                    ui::wrapped(ui, RichText::new(e).color(DANGER), true);
+                    ui::wrapped(ui, RichText::new(e).color(ui::ink(ui, DANGER)), true);
                 }
             }
         });

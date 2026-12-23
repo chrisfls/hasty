@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, vec2, Align, Color32, RichText};
 
 use super::general::device_combo;
-use super::ui::{self, tr, trf, ACCENT, CTRL_W, DANGER, GOOD};
+use super::icons;
+use super::ui::{self, tr, trf, Weight, ACCENT, CTRL_W, DANGER, GOOD};
 use super::{App, Check, LogView};
 use crate::config::Config;
 use crate::{catalog, i18n, kbdiag, update, util};
@@ -16,28 +17,14 @@ const MAX_LINES: usize = 2000;
 const SOURCE: &str = "https://github.com/chrisfls/hasty"; // no-tr
 
 impl App {
+    /// Handy's rows in Handy's order, then hasty's files.
     pub(super) fn page_debug(&mut self, ui: &mut egui::Ui) {
-        self.logs_card(ui);
         self.debug_card(ui);
         // Windows only: the other systems register shortcuts, with no hook to check.
         if cfg!(windows) {
             self.diagnostic_card(ui);
         }
-        self.files_card(ui);
-    }
-
-    fn logs_card(&mut self, ui: &mut egui::Ui) {
         ui::card(ui, "", |ui| {
-            let dir = util::log_path().parent().map(|p| p.to_path_buf()).unwrap_or_default();
-            ui::row(ui, "Log Directory", "Location where log files are stored", |ui| {
-                if ui.button(tr("Open")).clicked() {
-                    util::open_path(&dir);
-                }
-                ui::path_label(ui, &dir);
-            });
-            ui::row(ui, "Log Level", "Set the verbosity of logging", |ui| {
-                ui::segmented(ui, &mut self.cfg.app.log_level, &[("error", "Error", ""), ("info", "Info", ""), ("debug", "Debug", "")]);
-            });
             ui::row_wide(
                 ui,
                 "Live Logs",
@@ -45,6 +32,7 @@ impl App {
                 |ui| self.live_logs(ui),
             );
         });
+        self.files_card(ui);
     }
 
     fn live_logs(&mut self, ui: &mut egui::Ui) {
@@ -79,7 +67,7 @@ impl App {
             let (dot, label) = if logs.paused { (ui::weak(ui), tr("Paused")) } else { (GOOD, tr("Live")) };
             let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
             ui.painter().circle_filled(r.center(), 4.0, dot);
-            ui.label(RichText::new(label).small().strong());
+            ui.label(RichText::new(label).small().medium());
             ui.label(RichText::new(trf("{{count}} lines", &[("count", &logs.lines.len().to_string())])).small().color(ui::weak(ui)));
             ui.with_layout(ui::trail(Align::Center), |ui| {
                 if ui.add_enabled(!logs.lines.is_empty(), egui::Button::new(tr("Clear"))).clicked() {
@@ -108,7 +96,7 @@ impl App {
                         ui.label(RichText::new(tr("Waiting for logs… Entries appear here as the app emits them.")).small().color(pl.weak));
                     }
                     for l in &logs.lines {
-                        let c = if l.contains("ERROR") || l.contains("error") { DANGER } else { pl.text };
+                        let c = if l.contains("ERROR") || l.contains("error") { ui::ink(ui, DANGER) } else { pl.text };
                         ui::wrapped(ui, RichText::new(l).monospace().size(11.5).color(c), false);
                     }
                 });
@@ -117,37 +105,47 @@ impl App {
 
     fn debug_card(&mut self, ui: &mut egui::Ui) {
         let mics = self.mics.clone();
+        let def = Config::default();
+        let ms = |v: f64| format!("{v:.0} ms"); // no-tr
         let mut open_welcome = None;
         ui::card(ui, "", |ui| {
-            ui::toggle(ui, "Check for Updates", "Automatically check for new versions of hasty", &mut self.cfg.app.update_checks);
+            ui::row(ui, "Log Level", "Set the verbosity of logging", |ui| {
+                // The names Handy leaves in English too.
+                ui::choice(ui, "log_level", &mut self.cfg.app.log_level, &[("error", "Error"), ("warn", "Warn"), ("info", "Info"), ("debug", "Debug"), ("trace", "Trace")]); // no-tr
+            });
             ui::row(ui, "Preview What's New", "Open the latest bundled release note without marking it as seen", |ui| {
                 if ui.button(tr("Preview")).clicked() {
                     update::show_whats_new();
                 }
             });
             ui::row(ui, "Preview Onboarding", "Preview onboarding screens without changing permissions, models, or completion state", |ui| {
-                if ui.button(tr("Preview")).clicked() {
-                    open_welcome = Some(true);
-                }
+                let r = ui::combo("onboarding").selected_text(tr("Choose a screen...")).width(CTRL_W).show_ui(ui, |ui| {
+                    for (step, name) in super::welcome::SCREENS {
+                        if ui.selectable_label(false, tr(name)).clicked() {
+                            open_welcome = Some(Some(step));
+                        }
+                    }
+                });
+                ui::named(&r.response, &tr("Choose a screen..."));
             });
             ui::row(ui, "Run Onboarding", "Go through onboarding for real from the start: it asks for permissions, downloads models and saves your choices", |ui| {
                 if ui.button(tr("Start")).clicked() {
-                    open_welcome = Some(false);
+                    open_welcome = Some(None);
                 }
             });
+            ui::toggle(ui, "Check for Updates", "Automatically check for new versions of hasty", &mut self.cfg.app.update_checks);
             let f = &mut self.cfg.feedback;
             ui::row(ui, "Sound Theme", "Choose a sound theme for recording start and stop feedback", |ui| {
-                if ui::icon_button(ui, "▶", tr("Play")).clicked() { // no-tr
+                if ui::icon_button(ui, icons::PLAY, tr("Play")).clicked() {
                     crate::sound::preview(f, &self.cfg.audio.output_device);
                 }
-                ui.add_sized([CTRL_W - 34.0, 30.0], |ui: &mut egui::Ui| {
-                    egui::ComboBox::from_id_salt("theme").selected_text(sound_name(&f.sound_theme)).width(CTRL_W - 34.0).show_ui(ui, |ui| {
-                        for t in ["marimba", "pop", "custom"] {
-                            ui.selectable_value(&mut f.sound_theme, t.to_string(), sound_name(t));
-                        }
-                    })
-                    .response
+                let shown = sound_name(&f.sound_theme);
+                let r = ui::combo("theme").selected_text(&shown).width(CTRL_W - 36.0).show_ui(ui, |ui| {
+                    for t in ["marimba", "pop", "custom"] {
+                        ui.selectable_value(&mut f.sound_theme, t.to_string(), sound_name(t));
+                    }
                 });
+                ui::named(&r.response, &shown);
             });
             if f.sound_theme == "custom" {
                 ui::row(ui, "", "", |ui| {
@@ -159,41 +157,20 @@ impl App {
             }
             let t = &mut self.cfg.transcription;
             ui::row(ui, "Word Correction Threshold", "Sensitivity for custom word corrections", |ui| {
-                let mut v = t.word_correction_threshold as f32;
-                let shown = format!("{v:.2}");
-                ui::slider(ui, &mut v, 0.0..=1.0, shown);
-                t.word_correction_threshold = (v as f64 * 100.0).round() / 100.0;
-            });
-            let a = &mut self.cfg.audio;
-            ui::toggle(ui, "Always-On Microphone", "Keep microphone active for faster response", &mut a.always_on);
-            ui::row(ui, "Clamshell Microphone", "Microphone to use when laptop lid is closed", |ui| {
-                device_combo(ui, "clamshell", &mut a.clamshell_microphone, &mics);
-            });
-            ui::toggle(ui, "Post Processing", "Enable AI-powered text refinement after transcription", &mut self.cfg.post_process.enabled);
-            ui::toggle(ui, "Mute While Recording", "Mute system audio during recording", &mut a.mute_while_recording);
-            ui::toggle(ui, "Append Trailing Space", "Add a space after pasted transcription", &mut t.append_trailing_space);
-            let h = &mut self.cfg.hotkeys;
-            ui::row(ui, "Keyboard Implementation", "Choose the keyboard shortcut backend.", |ui| {
-                ui::choice(ui, "kbd", &mut h.implementation, &[("hook", "Low-level hook"), ("register_hotkey", "RegisterHotKey"), ("none", "None")]); // no-tr
+                ui::slider(ui, &mut t.word_correction_threshold, 0.0..=1.0, 0.01, Some(def.transcription.word_correction_threshold), |v| format!("{v:.2}"));
             });
             let o = &mut self.cfg.output;
             ui::row(
                 ui,
                 "Paste Delay (Before)",
                 "Delay (in milliseconds) after copying text, before sending the paste keystroke. Increase if nothing gets pasted.",
-                |ui| ui::number(ui, &mut o.paste_delay_ms, 0..=5000, "ms"), // no-tr
+                |ui| ui::slider(ui, &mut o.paste_delay_ms, 10..=5000, 10.0, Some(def.output.paste_delay_ms), ms),
             );
             ui::row(
                 ui,
                 "Paste Delay (After)",
                 "Delay (in milliseconds) after the paste keystroke, before restoring your previous clipboard. Increase if your old clipboard content is being pasted instead of the transcription.",
-                |ui| ui::number(ui, &mut o.paste_delay_after_ms, 0..=5000, "ms"), // no-tr
-            );
-            ui::row(
-                ui,
-                "Hold Threshold",
-                "Auto mode only: how long (in milliseconds) the shortcut must be held before it counts as a hold instead of a tap. Lower if short holds keep leaving recording on; raise if deliberate taps get treated as holds.",
-                |ui| ui::number(ui, &mut h.hold_threshold_ms, 50..=2000, "ms"), // no-tr
+                |ui| ui::slider(ui, &mut o.paste_delay_after_ms, 10..=5000, 10.0, Some(def.output.paste_delay_after_ms), ms),
             );
             #[cfg(any(windows, target_os = "macos"))]
             ui::toggle(
@@ -202,15 +179,30 @@ impl App {
                 "Restore the clipboard only after the target app actually reads the transcription, instead of after a fixed delay. Intended to fix old clipboard content being pasted under system load. Requires a clipboard paste method; macOS and Windows only.",
                 &mut o.reliable_paste,
             );
+            let h = &mut self.cfg.hotkeys;
+            ui::row(
+                ui,
+                "Hold Threshold",
+                "Auto mode only: how long (in milliseconds) the shortcut must be held before it counts as a hold instead of a tap. Lower if short holds keep leaving recording on; raise if deliberate taps get treated as holds.",
+                |ui| ui::slider(ui, &mut h.hold_threshold_ms, 100..=1000, 50.0, Some(def.hotkeys.hold_threshold_ms), ms),
+            );
+            let a = &mut self.cfg.audio;
             ui::row(
                 ui,
                 "Extra Recording Buffer",
                 "Extra time (in milliseconds) to keep recording after you release the key, to capture trailing audio. 0 = no extra buffer.",
-                |ui| ui::number(ui, &mut a.extra_buffer_ms, 0..=3000, "ms"), // no-tr
+                |ui| ui::slider(ui, &mut a.extra_buffer_ms, 0..=1500, 50.0, Some(def.audio.extra_buffer_ms), ms),
             );
             ui::row(ui, "Language Detection Audio", "Seconds of speech the language detector hears. Longer is more accurate but slower.", |ui| {
-                ui::number(ui, &mut t.language_detection_window_secs, 2..=30, "s"); // no-tr
+                ui::slider(ui, &mut t.language_detection_window_secs, 2..=30, 1.0, Some(def.transcription.language_detection_window_secs), |v| format!("{v:.0} s")); // no-tr
             });
+            ui::toggle(ui, "Always-On Microphone", "Keep microphone active for faster response", &mut a.always_on);
+            // Only a Mac laptop has a lid whose state hasty can tell.
+            if !a.clamshell_microphone.is_empty() || crate::audio::is_laptop() {
+                ui::row(ui, "Clamshell Microphone", "Microphone to use when laptop lid is closed", |ui| {
+                    device_combo(ui, "clamshell", &mut a.clamshell_microphone, &mics);
+                });
+            }
         });
         if let Some(preview) = open_welcome {
             self.open_welcome(preview);
@@ -238,14 +230,14 @@ impl App {
                 let keys = ui::pretty_keys(&self.cfg.hotkeys.transcribe);
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new());
-                    ui.label(RichText::new(tr("Listening… press your shortcut a few times (e.g. Option+Space)").replace("Option+Space", &keys)).color(ACCENT)); // no-tr
+                    ui.label(RichText::new(tr("Listening… press your shortcut a few times (e.g. Option+Space)").replace("Option+Space", &keys)).color(ui::ink(ui, ACCENT))); // no-tr
                 });
                 ui.ctx().request_repaint_after(Duration::from_millis(200));
             }
             egui::Grid::new("kbdiag").num_columns(4).spacing(vec2(24.0, 4.0)).show(ui, |ui| {
                 for (label, n) in [("Key down", c.key_down), ("Key up", c.key_up), ("Modifiers", c.modifiers), ("Mouse", c.mouse)] {
                     ui::column(ui, |ui| {
-                        ui.label(RichText::new(n.to_string()).size(20.0).strong());
+                        ui.label(RichText::new(n.to_string()).size(20.0).medium());
                         ui.label(RichText::new(tr(label)).small().color(ui::weak(ui)));
                     });
                 }
@@ -259,7 +251,7 @@ impl App {
                 } else {
                     (tr("Modifier events arrived but no key events — something is suppressing keys even though Secure Input reports disabled. Please report this on GitHub."), DANGER)
                 };
-                ui::wrapped(ui, RichText::new(text).color(color), false);
+                ui::wrapped(ui, RichText::new(text).color(ui::ink(ui, color)), false);
             }
             ui.add_space(8.0);
         });
@@ -308,7 +300,7 @@ impl App {
             });
             ui::row(ui, "Reset All Settings", "Puts every setting back to its default. History and models stay.", |ui| {
                 if self.confirm_delete.as_deref() == Some("\u{0}reset") {
-                    if ui.add(egui::Button::new(RichText::new(tr("Reset")).color(Color32::WHITE)).fill(DANGER)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(tr("Reset")).color(Color32::WHITE)).fill(ui::DANGER_FILL)).clicked() {
                         reset = true;
                     }
                     if ui.button(tr("Cancel")).clicked() {
@@ -353,11 +345,12 @@ impl App {
             ui::row(ui, "Application Language", "Change the language of the hasty interface", |ui| {
                 let cur = self.cfg.app.language.clone();
                 let shown = i18n::native_name(&cur).to_string();
-                let r = egui::ComboBox::from_id_salt("app-lang").selected_text(shown).width(CTRL_W).height(360.0).show_ui(ui, |ui| {
+                let r = ui::combo("app-lang").selected_text(&shown).width(CTRL_W).height(360.0).show_ui(ui, |ui| {
                     for c in i18n::CODES {
                         ui.selectable_value(&mut self.cfg.app.language, c.to_string(), i18n::native_name(c));
                     }
                 });
+                ui::named(&r.response, &shown);
                 if r.response.clicked() || r.inner.is_some() {
                     let ctx = ui.ctx().clone();
                     self.load_fonts(&ctx, true);
@@ -383,10 +376,10 @@ impl App {
                         ui.add(egui::Spinner::new());
                     }
                     Check::Done(Ok(None)) => {
-                        if ui.button("⟳").on_hover_text(tr("Check for updates")).clicked() { // no-tr
+                        if ui::icon_button(ui, icons::REFRESH, tr("Check for updates")).clicked() {
                             check = true;
                         }
-                        ui.label(RichText::new(format!("✔ {}", tr("Up to date"))).color(GOOD));
+                        ui.label(RichText::new(format!("✔ {}", tr("Up to date"))).color(ui::ink(ui, GOOD)));
                     }
                     Check::Done(Ok(Some(r))) => {
                         if ui::accent_button(ui, format!("{} v{}", tr("Update available"), r.version)).clicked() {
@@ -397,13 +390,13 @@ impl App {
                         if ui.button(tr("Open GitHub Releases")).clicked() {
                             update::open_url(&update::releases_url());
                         }
-                        if ui.button("⟳").on_hover_text(tr("Check for updates")).clicked() { // no-tr
+                        if ui::icon_button(ui, icons::REFRESH, tr("Check for updates")).clicked() {
                             check = true;
                         }
-                        ui.label(RichText::new(e).small().color(DANGER)).on_hover_text(e.as_str());
+                        ui.label(RichText::new(e).small().color(ui::ink(ui, DANGER))).on_hover_text(e.as_str());
                     }
                 }
-                ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).monospace().strong());
+                ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).monospace().medium());
             });
             ui::toggle(ui, "Show What's New", "Show release notes after hasty updates", &mut self.cfg.app.show_whats_new);
             ui::row(ui, "App Data Directory", "Location where hasty stores its data", |ui| {
@@ -411,6 +404,13 @@ impl App {
                     util::open_path(&Config::dir());
                 }
                 ui::path_label(ui, &Config::dir());
+            });
+            let dir = util::log_path().parent().map(|p| p.to_path_buf()).unwrap_or_default();
+            ui::row(ui, "Log Directory", "Location where log files are stored", |ui| {
+                if ui.button(tr("Open")).clicked() {
+                    util::open_path(&dir);
+                }
+                ui::path_label(ui, &dir);
             });
             ui::row(ui, "Source Code", "View source code and contribute", |ui| {
                 if ui.button(tr("View on GitHub")).clicked() {
@@ -420,12 +420,12 @@ impl App {
         });
         ui::card(ui, "Acknowledgments", |ui| {
             ui.add_space(10.0);
-            ui.label(RichText::new("ggml").strong()); // no-tr
+            ui.label(RichText::new("ggml").medium()); // no-tr
             ui::note(ui, "High-performance tensor library for on-device machine learning inference");
             ui.add_space(4.0);
             ui::wrapped(ui, tr("hasty's local speech-to-text is built on transcribe.cpp and ggml. Thanks to the amazing work by Georgi Gerganov and contributors."), false);
             ui.add_space(10.0);
-            ui.label(RichText::new("Handy").strong()); // no-tr
+            ui.label(RichText::new("Handy").medium()); // no-tr
             ui::wrapped(ui, tr("hasty is a small clone of Handy by CJ Pais: its model list, grades and wording come from there."), false);
             ui.add_space(10.0);
         });

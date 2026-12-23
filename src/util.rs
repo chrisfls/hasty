@@ -18,25 +18,30 @@ macro_rules! log {
     ($($t:tt)*) => { $crate::util::log_line(&format!($($t)*)) };
 }
 
-/// For --debug and log_level = "debug" only.
+/// For --debug and log_level = "debug" or "trace" only.
 #[macro_export]
 macro_rules! debug {
     ($($t:tt)*) => {
-        if $crate::util::LOG_LEVEL.load(std::sync::atomic::Ordering::Relaxed) >= 2 {
+        if $crate::util::LOG_LEVEL.load(std::sync::atomic::Ordering::Relaxed) >= 3 {
             $crate::util::log_line(&format!("debug: {}", format!($($t)*)))
         }
     };
 }
 
-/// 0 = errors only, 1 = info, 2 = debug. Set from app.log_level.
-pub static LOG_LEVEL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+/// 0 = errors only, 1 = warnings too, 2 = info, 3 = debug, 4 = trace, which
+/// adds what the speech engine's libraries print. Set from app.log_level.
+pub static LOG_LEVEL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+pub fn tracing() -> bool {
+    LOG_LEVEL.load(std::sync::atomic::Ordering::Relaxed) >= 4
+}
 
 static FORCED_DEBUG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// --debug: debug logging for this run, whatever the config says.
 pub fn force_debug() {
     FORCED_DEBUG.store(true, std::sync::atomic::Ordering::Relaxed);
-    LOG_LEVEL.store(2, std::sync::atomic::Ordering::Relaxed);
+    LOG_LEVEL.store(3, std::sync::atomic::Ordering::Relaxed);
 }
 
 pub fn set_log_level(l: &str) {
@@ -45,8 +50,10 @@ pub fn set_log_level(l: &str) {
     }
     let v = match l {
         "error" => 0,
-        "debug" => 2,
-        _ => 1,
+        "warn" => 1,
+        "debug" => 3,
+        "trace" => 4,
+        _ => 2,
     };
     LOG_LEVEL.store(v, std::sync::atomic::Ordering::Relaxed);
 }
@@ -57,8 +64,16 @@ pub fn log_path() -> PathBuf {
 
 pub fn log_line(msg: &str) {
     let lower = msg.to_lowercase();
-    let is_error = ["fail", "error", "cannot", "could not", "unavailable", "not found", "timed out"].iter().any(|w| lower.contains(w));
-    if LOG_LEVEL.load(std::sync::atomic::Ordering::Relaxed) == 0 && !is_error {
+    let says = |words: &[&str]| words.iter().any(|w| lower.contains(w));
+    // 0 for an error, 1 for a warning, 2 for the rest.
+    let kind = if says(&["fail", "error", "cannot", "could not", "crash"]) {
+        0
+    } else if says(&["unavailable", "not found", "timed out", "out of use", "no ", "denied"]) {
+        1
+    } else {
+        2
+    };
+    if LOG_LEVEL.load(std::sync::atomic::Ordering::Relaxed).min(2) < kind {
         return;
     }
     let line = format!("[{}] {msg}\n", now_string());
