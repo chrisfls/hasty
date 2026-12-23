@@ -141,30 +141,32 @@ pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
     };
     let failed = Arc::new(AtomicBool::new(false));
     let dead = failed.clone();
-    let err = move |e| {
-        crate::log!("audio stream error: {e}");
-        // An overrun loses a few samples; the stream goes on.
-        if !matches!(e, cpal::StreamError::BufferUnderrun) {
-            dead.store(true, Ordering::Relaxed);
+    let err = move |e: cpal::Error| {
+        // An overrun loses a few samples and the stream goes on, as it does
+        // without real-time priority. Anything else is logged once.
+        let ends = !matches!(e.kind(), cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied);
+        if ends && !dead.swap(true, Ordering::Relaxed) {
+            crate::log!("audio stream error: {e}");
         }
     };
-    let cfg: cpal::StreamConfig = config.clone().into();
+    let cfg = config.config();
+    let format = config.sample_format();
     // Average all channels into mono.
-    let stream = match config.sample_format() {
-        cpal::SampleFormat::F32 => device.build_input_stream(
-            &cfg,
-            move |d: &[f32], _: &_| push(&mut d.chunks(channels).map(|f| mix(f, only, |s| s))),
-            err,
-            None,
-        ),
-        cpal::SampleFormat::I16 => device.build_input_stream(
-            &cfg,
-            move |d: &[i16], _: &_| {
-                push(&mut d.chunks(channels).map(|f| mix(f, only, |s| s as f32 / 32768.0)))
-            },
-            err,
-            None,
-        ),
+    macro_rules! build {
+        ($t:ty) => {
+            device.build_input_stream(
+                cfg,
+                move |d: &[$t], _: &_| push(&mut d.chunks(channels).map(|f| mix(f, only, cpal::Sample::to_float_sample))),
+                err,
+                None,
+            )
+        };
+    }
+    let stream = match format {
+        cpal::SampleFormat::F32 => build!(f32),
+        cpal::SampleFormat::I32 => build!(i32),
+        cpal::SampleFormat::I24 => build!(cpal::I24),
+        cpal::SampleFormat::I16 => build!(i16),
         f => return Err(format!("unsupported sample format {f:?}")),
     }
     .map_err(|e| e.to_string())?;
@@ -254,7 +256,7 @@ fn silent_output(name: &str) -> Result<cpal::Stream, String> {
         return Err(format!("unsupported output sample format {format:?}"));
     }
     let stream = device
-        .build_output_stream_raw(&config.config(), format, |d: &mut cpal::Data, _: &_| d.bytes_mut().fill(0), |_| {}, None)
+        .build_output_stream_raw(config.config(), format, |d: &mut cpal::Data, _: &_| d.bytes_mut().fill(0), |_| {}, None)
         .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
     Ok(stream)

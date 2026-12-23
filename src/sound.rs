@@ -105,18 +105,22 @@ fn play_cpal(data: &[u8], device: &str) -> Result<(), String> {
     let pcm = std::sync::Arc::new(crate::audio::resample(&mono, spec.sample_rate as usize, rate));
     let secs = pcm.len() as f64 / rate as f64;
     let pos = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let cfg: cpal::StreamConfig = config.clone().into();
-    let err = |e| crate::log!("cue stream error: {e}");
+    let cfg = config.config();
+    let err = |e: cpal::Error| {
+        if !matches!(e.kind(), cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied) {
+            crate::log!("cue stream error: {e}");
+        }
+    };
     macro_rules! build {
-        ($t:ty, $conv:expr) => {{
+        ($t:ty) => {{
             let (pcm, pos) = (pcm.clone(), pos.clone());
             dev.build_output_stream(
-                &cfg,
+                cfg,
                 move |out: &mut [$t], _: &_| {
                     for frame in out.chunks_mut(out_ch) {
                         let i = pos.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let v = pcm.get(i).copied().unwrap_or(0.0);
-                        frame.fill($conv(v));
+                        frame.fill(cpal::Sample::from_sample(v.clamp(-1.0, 1.0)));
                     }
                 },
                 err,
@@ -125,9 +129,11 @@ fn play_cpal(data: &[u8], device: &str) -> Result<(), String> {
         }};
     }
     let stream = match config.sample_format() {
-        cpal::SampleFormat::F32 => build!(f32, |v: f32| v),
-        cpal::SampleFormat::I16 => build!(i16, |v: f32| (v.clamp(-1.0, 1.0) * 32767.0) as i16),
-        cpal::SampleFormat::U16 => build!(u16, |v: f32| ((v.clamp(-1.0, 1.0) + 1.0) * 32767.5) as u16),
+        cpal::SampleFormat::F32 => build!(f32),
+        cpal::SampleFormat::I32 => build!(i32),
+        cpal::SampleFormat::I24 => build!(cpal::I24),
+        cpal::SampleFormat::I16 => build!(i16),
+        cpal::SampleFormat::U16 => build!(u16),
         f => return Err(format!("unsupported output format {f:?}")),
     }
     .map_err(|e| e.to_string())?;
