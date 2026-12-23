@@ -5,7 +5,7 @@
 //! The menu is built here as plain data; tray/win.rs and tray/mac.rs show it
 //! with muda, tray/linux.rs as a StatusNotifierItem.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
@@ -13,6 +13,8 @@ use std::time::{Duration, SystemTime};
 use crate::cli::Launch;
 use crate::config::Config;
 use crate::i18n::t;
+use crate::overlay::raster::Canvas;
+use crate::overlay::view::{Rgb, Shape};
 use crate::worker::{self, Msg};
 use crate::{catalog, history, hotkey, i18n, ipc, log, overlay, update, util};
 
@@ -39,7 +41,7 @@ pub enum Main {
 }
 
 static MAIN_TX: OnceLock<Mutex<Sender<Main>>> = OnceLock::new();
-static BUSY: AtomicBool = AtomicBool::new(false);
+static DOING: AtomicU8 = AtomicU8::new(0);
 /// Whether hasty has a tray icon to live in; without one, closing the
 /// settings panel quits, as in Handy.
 static HAS_TRAY: AtomicBool = AtomicBool::new(true);
@@ -52,9 +54,29 @@ pub fn post(m: Main) {
     }
 }
 
-/// Called by the worker when a take starts or ends.
-pub fn set_busy(busy: bool) {
-    if BUSY.swap(busy, Ordering::Relaxed) != busy {
+/// What hasty is doing, which the icon shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Doing {
+    Nothing = 0,
+    Recording = 1,
+    Transcribing = 2,
+}
+
+fn doing() -> Doing {
+    match DOING.load(Ordering::Relaxed) {
+        1 => Doing::Recording,
+        2 => Doing::Transcribing,
+        _ => Doing::Nothing,
+    }
+}
+
+fn busy() -> bool {
+    doing() != Doing::Nothing
+}
+
+/// Called by the worker when a take starts, moves on or ends.
+pub fn set_doing(d: Doing) {
+    if DOING.swap(d as u8, Ordering::Relaxed) != d as u8 {
         post(Main::Busy);
     }
 }
@@ -87,28 +109,26 @@ fn check(id: String, label: &str, enabled: bool, checked: bool) -> Item {
     Item::Check { id, label: label.into(), enabled, checked }
 }
 
-/// The icon as 32x32 RGBA: a pink disc with a white microphone.
-pub fn icon_rgba(busy: bool) -> (Vec<u8>, u32) {
-    // A pink disc with a white microphone, drawn at 32x32. During a take the
-    // colours swap, so the tray shows it with the overlay off too.
-    let (pink, white) = ([0xe0, 0x62, 0x9e], [255, 255, 255]);
-    let (disc, mark) = if busy { (white, pink) } else { (pink, white) };
-    let n = 32usize;
-    let mut px = vec![0u8; n * n * 4];
-    for y in 0..n {
-        for x in 0..n {
-            let (fx, fy) = (x as f32 + 0.5 - 16.0, y as f32 + 0.5 - 16.0);
-            let d = (fx * fx + fy * fy).sqrt();
-            let a = (15.5 - d).clamp(0.0, 1.0);
-            let mic = (fx.abs() <= 4.0 && (-10.0..=3.0).contains(&fy) && (fy > -6.0 || fx * fx + (fy + 6.0).powi(2) <= 16.0))
-                || (fx.abs() <= 1.2 && (3.0..=9.0).contains(&fy))
-                || (fx.abs() <= 5.0 && (8.0..=9.5).contains(&fy));
-            let c: [u8; 3] = if mic { mark } else { disc };
-            let i = (y * n + x) * 4;
-            px[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], (a * 255.0) as u8]);
-        }
-    }
-    (px, n as u32)
+/// The icon as RGBA: a microphone at rest, the level while recording, and
+/// dots while transcribing, each on a disc of its own colour.
+pub fn icon_rgba(doing: Doing) -> (Vec<u8>, u32) {
+    const WHITE: Rgb = [255, 255, 255];
+    let disc = |c| Shape::Disc { x: 16.0, y: 16.0, r: 15.5, c };
+    let bar = |x: f32, h: f32| Shape::Bar { x: x - 1.5, y: 16.0 - h / 2.0, w: 3.0, h, r: 1.5, c: WHITE };
+    let dot = |x| Shape::Disc { x, y: 16.0, r: 2.7, c: WHITE };
+    let shapes = match doing {
+        Doing::Nothing => vec![
+            disc([0xe0, 0x62, 0x9e]),
+            Shape::Bar { x: 12.0, y: 6.0, w: 8.0, h: 13.0, r: 4.0, c: WHITE },
+            Shape::Line { a: (16.0, 19.0), b: (16.0, 25.0), w: 2.4, c: WHITE },
+            Shape::Line { a: (12.0, 25.0), b: (20.0, 25.0), w: 2.0, c: WHITE },
+        ],
+        Doing::Recording => vec![disc([0xe0, 0x30, 0x38]), bar(6.5, 5.0), bar(11.25, 11.0), bar(16.0, 18.0), bar(20.75, 11.0), bar(25.5, 5.0)],
+        Doing::Transcribing => vec![disc([0x7c, 0x4d, 0xc4]), dot(8.5), dot(16.0), dot(23.5)],
+    };
+    let mut c = Canvas::new(64, 64, 2.0);
+    shapes.iter().for_each(|s| c.draw(s));
+    (c.px, 64)
 }
 
 /// The main thread's state; the platform loop feeds it `Main` messages.
@@ -131,13 +151,12 @@ impl App {
             self.tray = None;
             return;
         }
-        let busy = BUSY.load(Ordering::Relaxed);
-        let (items, tip) = build_menu(&self.cfg, busy);
+        let (items, tip) = build_menu(&self.cfg, busy());
         if self.tray.is_none() {
             self.tray = platform::Tray::new(&items, &tip);
         }
         if let Some(t) = &mut self.tray {
-            t.set(&items, &tip, busy);
+            t.set(&items, &tip, doing());
         }
     }
 
@@ -151,9 +170,9 @@ impl App {
                     }
                     self.cfg = c;
                 }
-                hotkey::sync_registered(BUSY.load(Ordering::Relaxed));
+                hotkey::sync_registered(busy());
             }
-            Main::Busy => hotkey::sync_registered(BUSY.load(Ordering::Relaxed)),
+            Main::Busy => hotkey::sync_registered(busy()),
             Main::Menu(id) => {
                 if id == "quit" {
                     return false;
@@ -421,4 +440,24 @@ fn watch_config(tx: Sender<Msg>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each state has an icon of its own. HASTY_ICON_SHOTS names a folder to
+    /// keep them in, as raw RGBA.
+    #[test]
+    fn icons_differ_by_state() {
+        let all = [Doing::Nothing, Doing::Recording, Doing::Transcribing].map(icon_rgba);
+        for (i, (px, n)) in all.iter().enumerate() {
+            assert_eq!(px.len(), (n * n * 4) as usize);
+            assert_eq!(px[3], 0, "clear corners");
+            assert!(all[..i].iter().all(|o| o.0 != *px));
+            if let Some(dir) = std::env::var_os("HASTY_ICON_SHOTS") {
+                std::fs::write(std::path::Path::new(&dir).join(format!("tray-{i}.rgba")), px).unwrap();
+            }
+        }
+    }
 }

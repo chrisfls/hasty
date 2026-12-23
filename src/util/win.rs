@@ -87,6 +87,24 @@ fn read_hkcu(path: &str, value: &str) -> Option<String> {
     }
 }
 
+/// Whether Windows shows apps in light colours.
+pub fn system_is_light() -> bool {
+    use windows::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_DWORD};
+    let (mut v, mut len) = (0u32, 4u32);
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut u32 as _),
+            Some(&mut len),
+        )
+    };
+    r.is_ok() && v == 1
+}
+
 /// Whether Windows lets desktop apps use the microphone: both the global
 /// switch and the "let desktop apps access" one. True when unknown.
 pub fn microphone_allowed() -> bool {
