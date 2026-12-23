@@ -242,7 +242,8 @@ pub fn run(cfg: Config, launch: Launch) {
         // The welcome sets onboarded when you finish it; until then it
         // comes back at each start, as Handy's does.
         util::launch_settings_page("welcome");
-    } else if !(launch.start_hidden || (cfg.app.start_hidden && app.want_tray())) {
+    } else if !(launch.start_hidden || (cfg.app.start_hidden && app.want_tray())) || !(util::microphone_allowed() && util::accessibility_allowed()) {
+        // Also when the system withdrew a permission, as Handy does.
         util::launch_settings();
     }
     if update::just_updated() && cfg.app.show_whats_new {

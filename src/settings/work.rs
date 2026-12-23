@@ -190,7 +190,7 @@ impl Left {
         if let Some(path) = self.files.pop() {
             match crate::decode::read(&path) {
                 Ok(pcm) if !pcm.is_empty() => {
-                    let keep = Config::load().unwrap_or_default().history;
+                    let keep = Config::load_what_reads().0.history;
                     self.waiting.push_back(history::begin_file(&keep, &pcm, &super::history::file_name(&path)));
                 }
                 r => log!("cannot read {}: {}", path.display(), r.err().unwrap_or("no audio in it".into())), // no-tr

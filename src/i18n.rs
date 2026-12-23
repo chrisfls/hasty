@@ -255,9 +255,11 @@ pub fn font_files(code: &str) -> Vec<std::path::PathBuf> {
         "zh-TW" => &["msjh.ttc", "mingliub.ttc", "msyh.ttc"],
         "ja" => &["YuGothM.ttc", "meiryo.ttc", "msgothic.ttc"],
         "ko" => &["malgun.ttf", "gulim.ttc"],
-        "hi" | "ne" => &["Nirmala.ttc", "Nirmala.ttf", "mangal.ttf"],
-        "th" => &["leelawui.ttf", "tahoma.ttf"],
-        "ar" | "he" | "hy" => &["segoeui.ttf", "tahoma.ttf", "arial.ttf"],
+        "hi" | "ne" | "bn" | "pa" | "gu" | "ta" | "te" | "kn" | "ml" | "si" => &["Nirmala.ttc", "Nirmala.ttf", "mangal.ttf"],
+        "th" | "lo" | "km" => &["leelawui.ttf", "tahoma.ttf"],
+        "my" => &["mmrtext.ttf"],
+        "am" => &["ebrima.ttf"],
+        "ar" | "he" | "hy" | "ka" => &["segoeui.ttf", "tahoma.ttf", "arial.ttf"],
         _ => &[],
     };
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()); // no-tr
@@ -276,6 +278,19 @@ pub fn font_files(code: &str) -> Vec<std::path::PathBuf> {
         "ar" => &["GeezaPro.ttc"],
         "he" => &["SFHebrew.ttf", "ArialHB.ttc"],
         "hy" => &["SFArmenian.ttf"],
+        "ka" => &["SFGeorgian.ttf"],
+        "bn" => &["KohinoorBangla.ttc"],
+        "gu" => &["KohinoorGujarati.ttc"],
+        "te" => &["KohinoorTelugu.ttc"],
+        "pa" => &["MuktaMahee.ttc"],
+        "kn" => &["NotoSansKannada.ttc"],
+        "my" => &["NotoSansMyanmar.ttc"],
+        "ta" => &["Supplemental/Tamil Sangam MN.ttc"],
+        "ml" => &["Supplemental/Malayalam Sangam MN.ttc"],
+        "si" => &["Supplemental/Sinhala Sangam MN.ttc"],
+        "lo" => &["Supplemental/Lao Sangam MN.ttf"],
+        "km" => &["Supplemental/Khmer Sangam MN.ttf"],
+        "am" => &["Supplemental/Kefa.ttc"],
         _ => &[],
     };
     names.iter().map(|n| std::path::Path::new("/System/Library/Fonts").join(n)).collect() // no-tr
@@ -287,7 +302,7 @@ pub fn font_files(code: &str) -> Vec<std::path::PathBuf> {
     let lang = match code {
         "zh" => "zh-cn",
         "zh-TW" => "zh-tw",
-        "ja" | "ko" | "hi" | "ne" | "th" | "ar" | "he" | "hy" => code,
+        "ja" | "ko" | "hi" | "ne" | "th" | "ar" | "he" | "hy" | "ka" | "bn" | "gu" | "te" | "pa" | "kn" | "my" | "ta" | "ml" | "si" | "lo" | "km" | "am" => code,
         _ => return Vec::new(),
     };
     let pattern = format!(":lang={lang}");
@@ -311,6 +326,40 @@ pub fn font_files(code: &str) -> Vec<std::path::PathBuf> {
     });
     files.truncate(3);
     files
+}
+
+/// A language of each script in `text` that egui's fonts lack, for
+/// `font_files`.
+pub fn scripts_in(text: &str) -> std::collections::BTreeSet<&'static str> {
+    text.chars()
+        .filter(|c| *c as u32 >= 0x530)
+        .filter_map(|c| {
+            Some(match c as u32 {
+                0x0530..=0x058F => "hy",
+                0x0590..=0x05FF => "he",
+                0x0600..=0x06FF | 0x0750..=0x077F => "ar",
+                0x0900..=0x097F => "hi",
+                0x0980..=0x09FF => "bn",
+                0x0A00..=0x0A7F => "pa",
+                0x0A80..=0x0AFF => "gu",
+                0x0B80..=0x0BFF => "ta",
+                0x0C00..=0x0C7F => "te",
+                0x0C80..=0x0CFF => "kn",
+                0x0D00..=0x0D7F => "ml",
+                0x0D80..=0x0DFF => "si",
+                0x0E00..=0x0E7F => "th",
+                0x0E80..=0x0EFF => "lo",
+                0x1000..=0x109F => "my",
+                0x10A0..=0x10FF => "ka",
+                0x1200..=0x137F => "am",
+                0x1780..=0x17FF => "km",
+                0x3040..=0x30FF => "ja",
+                0xAC00..=0xD7AF | 0x1100..=0x11FF => "ko",
+                0x3400..=0x9FFF | 0xF900..=0xFAFF => "zh",
+                _ => return None,
+            })
+        })
+        .collect()
 }
 
 /// Shapes Arabic letters into their joined forms and puts right-to-left text

@@ -696,6 +696,25 @@ const NAMES: &[(&str, &str)] = &[
     ("yi", "Yiddish"), ("yo", "Yoruba"), ("yue", "Cantonese"), ("zh", "Chinese"),
 ];
 
+/// Other names of languages: what their speakers call them, and what else
+/// people type for them.
+const OTHER_NAMES: &str = include_str!("../assets/language_names.tsv");
+
+/// How well `query` names the language `code`: 0 the start of one of its
+/// names, 1 a part of one; `shown` is its name in the interface.
+pub fn language_match(code: &str, shown: &str, query: &str) -> Option<u8> {
+    let q = query.trim().to_lowercase();
+    let base = canonical(&code.to_lowercase()).to_string();
+    let others = OTHER_NAMES.lines().filter_map(|l| l.split_once('\t')).find(|(c, _)| *c == base).map(|(_, n)| n).unwrap_or_default();
+    let names = [code.to_lowercase(), shown.to_lowercase(), language_name(code).to_lowercase(), others.to_string()];
+    let starts = |n: &str| n.starts_with(&q) || n.split([' ', '(']).any(|w| w.starts_with(&q));
+    if names.iter().any(|n| starts(n)) {
+        Some(0)
+    } else {
+        names[1..].iter().any(|n| n.contains(&q)).then_some(1)
+    }
+}
+
 pub fn human_size(b: u64) -> String {
     let mb = b as f64 / 1_000_000.0;
     if mb >= 1000.0 {
@@ -926,6 +945,14 @@ mod tests {
         assert!(langs.len() > 10);
         assert_eq!(language_name("pt-BR"), "Portuguese (BR)");
         assert_eq!(language_name("zh"), "Mandarin (Chinese)");
+    }
+
+    #[test]
+    fn languages_by_any_name() {
+        let hit = |code, q| language_match(code, "", q);
+        assert_eq!((hit("de", "deutsch"), hit("ja", "日本"), hit("fa", "farsi"), hit("pt", "portugu")), (Some(0), Some(0), Some(0), Some(0)));
+        assert_eq!((hit("zh", "manda"), hit("nb", "bokm"), hit("en", "nglis"), hit("en", "xx")), (Some(0), Some(0), Some(1), None));
+        assert_eq!(hit("en", ""), Some(0));
     }
 
     #[test]

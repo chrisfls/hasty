@@ -132,7 +132,7 @@ fn dispatch(a: &Args) -> Result<i32, String> {
         }
     }
     if a.flag("--list-models") {
-        models_list(a, &Config::load().unwrap_or_default())?;
+        models_list(a, &Config::load_what_reads().0)?;
         if a.opt("-f").or(a.opt("--transcribe-file")).is_none() {
             return Ok(0);
         }
@@ -301,7 +301,7 @@ fn install_update(force: bool) -> Result<(), String> {
 type Prepared = (Config, String, Vec<f32>);
 
 fn prepare(a: &Args, file: &Path, benchmark: bool) -> Result<Prepared, String> {
-    let mut cfg = Config::load().unwrap_or_default();
+    let mut cfg = Config::load_what_reads().0;
     if benchmark {
         // The whole file, so that runs compare with each other and with Handy.
         cfg.transcription.vad = false;

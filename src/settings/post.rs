@@ -42,6 +42,10 @@ fn needs_output_tag(p: &Provider) -> bool {
 }
 
 /// What keeps `p` from working, if anything can be told without calling it.
+fn is_local(p: &Provider) -> bool {
+    ["localhost", "127.0.0.1", "[::1]"].iter().any(|h| p.base_url.contains(h)) // no-tr
+}
+
 fn provider_problem(p: &Provider) -> Option<String> {
     if p.kind == "command" {
         return match p.command.first() {
@@ -50,10 +54,9 @@ fn provider_problem(p: &Provider) -> Option<String> {
             _ => None,
         };
     }
-    let local = ["localhost", "127.0.0.1", "[::1]"].iter().any(|h| p.base_url.contains(h)); // no-tr
     if p.base_url.trim().is_empty() {
         Some(tr("Add the API's base URL"))
-    } else if p.api_key.trim().is_empty() && !local {
+    } else if p.api_key.trim().is_empty() && !is_local(p) {
         Some(tr("Add an API key"))
     } else if p.model.trim().is_empty() {
         Some(tr("Pick a model"))
@@ -160,7 +163,9 @@ impl App {
                     self.models_rx = None;
                 }
                 Ok(Err(e)) => {
-                    self.error = e;
+                    if !self.models_quiet {
+                        self.error = e;
+                    }
                     self.models_rx = None;
                 }
                 Err(_) => ctx.request_repaint_after(Duration::from_millis(100)),
@@ -170,6 +175,7 @@ impl App {
             match rx.try_recv() {
                 Ok(r) => {
                     self.test_output = Some((r, at.elapsed().as_secs_f32()));
+                    self.new_text = true;
                     self.test_rx = None;
                 }
                 Err(_) => ctx.request_repaint_after(Duration::from_millis(100)),
@@ -186,7 +192,27 @@ impl App {
             self.provider_models.clear();
             self.models_rx = None;
             self.show_key = false;
+            // As in Handy, one that is set up lists its models by itself.
+            if p.kind != "command" && !p.base_url.trim().is_empty() && (is_local(p) || !p.api_key.trim().is_empty()) {
+                self.fetch_models(i, true);
+            }
         }
+    }
+
+    /// Asks the provider for its models. `quiet` keeps a failure to itself.
+    fn fetch_models(&mut self, i: usize, quiet: bool) {
+        let p = self.cfg.post_process.providers[i].clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::postprocess::list_models(&p));
+        });
+        self.models_rx = Some(rx);
+        self.models_quiet = quiet;
+    }
+
+    /// Whether the prompt on the page has changes not saved yet.
+    pub(super) fn draft_open(&self) -> bool {
+        self.creating || self.saved.post_process.prompts.iter().any(|p| p.name == self.draft_for && (p.name != self.draft_name || p.text != self.draft_text))
     }
 
     fn providers_card(&mut self, ui: &mut egui::Ui) {
@@ -399,12 +425,7 @@ impl App {
             }
         });
         if fetch {
-            let p = self.cfg.post_process.providers[i].clone();
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(crate::postprocess::list_models(&p));
-            });
-            self.models_rx = Some(rx);
+            self.fetch_models(i, false);
         }
         if remove {
             let pp = &mut self.cfg.post_process;
@@ -749,7 +770,7 @@ fn after_box(ui: &mut egui::Ui, w: f32, running: bool, out: Option<&Result<Strin
                     ui.label(RichText::new(tr("Press Run to see what the selected provider and prompt make of the text on the left.")).color(pl.weak));
                 }
                 Some(Ok(t)) => {
-                    ui::wrapped(ui, t, true);
+                    ui::wrapped(ui, crate::i18n::visual(t), true);
                     ui.with_layout(Layout::bottom_up(ui::end()), |ui| {
                         if ui::icon_button(ui, icons::COPY, tr("Copy")).clicked() {
                             ui.ctx().copy_text(t.clone());

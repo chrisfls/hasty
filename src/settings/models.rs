@@ -240,6 +240,19 @@ impl App {
             let r = ui.add_sized([w, 32.0], edit);
             let at = if ui::rtl() { r.rect.right_center() - vec2(17.0, 0.0) } else { r.rect.left_center() + vec2(17.0, 0.0) };
             ui::paint_icon(ui, at, 15.0, icons::SEARCH, ui::weak(ui));
+            // What you type anywhere on the page goes into it, as in Handy.
+            if ui.memory(|m| m.focused().is_none()) {
+                let typed: String = ui.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Text(t) = e { Some(t.as_str()) } else { None }).collect());
+                if !typed.trim().is_empty() {
+                    self.model_search.push_str(&typed);
+                    r.request_focus();
+                    let end = egui::text::CCursorRange::one(egui::text::CCursor::new(self.model_search.chars().count()));
+                    if let Some(mut s) = egui::TextEdit::load_state(ui.ctx(), r.id) {
+                        s.cursor.set_char_range(Some(end));
+                        s.store(ui.ctx(), r.id);
+                    }
+                }
+            }
             ui::label(r, Some(tr("Search models")));
         });
         ui.add_space(10.0);
@@ -261,10 +274,11 @@ impl App {
             if q.is_empty() {
                 return true;
             }
-            let mut hay = format!("{} {} {}", e.name, e.family, e.description); // no-tr
+            let mut hay = format!("{} {} {} {} {}", e.name, e.family, e.description, e.id, e.id.replace(['-', '.'], " ")); // no-tr
             for l in &e.languages {
                 hay += &format!(" {} {}", catalog::language_name(l), lang_label(l)); // no-tr
             }
+            hay.push(' ');
             for (has, word) in [(e.caps.streaming, &live_word), (e.caps.translate, &translate_word)] {
                 if has {
                     hay += word;

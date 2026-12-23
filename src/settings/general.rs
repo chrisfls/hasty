@@ -16,10 +16,21 @@ pub fn lang_label(code: &str) -> String {
     tr(&catalog::language_name(code))
 }
 
-/// Whether `code` matches the search box text.
-fn matches(code: &str, q: &str) -> bool {
-    let q = q.trim().to_lowercase();
-    q.is_empty() || code.to_lowercase().starts_with(&q) || lang_label(code).to_lowercase().contains(&q) || catalog::language_name(code).to_lowercase().contains(&q)
+/// The languages of `codes` that match the search box text, the best first.
+fn search<'a>(codes: impl IntoIterator<Item = &'a String>, q: &str) -> Vec<&'a String> {
+    let mut hits: Vec<_> = codes.into_iter().filter_map(|c| catalog::language_match(c, &lang_label(c), q).map(|r| (r, c))).collect();
+    hits.sort_by_key(|h| h.0);
+    hits.into_iter().map(|h| h.1).collect()
+}
+
+/// The search box of an open menu; true when Enter picks the first hit.
+fn search_box(ui: &mut egui::Ui, q: &mut String, hint: &str) -> bool {
+    let r = ui::label(ui.add(egui::TextEdit::singleline(q).hint_text(tr(hint)).desired_width(f32::INFINITY)), Some(tr(hint)));
+    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if enter || (!r.has_focus() && q.is_empty()) {
+        r.request_focus();
+    }
+    enter && !q.trim().is_empty()
 }
 
 impl App {
@@ -118,12 +129,15 @@ impl App {
         let spoken = &mut self.cfg.transcription.spoken_languages;
         let q = &mut self.pref_search;
         let mut remove = None;
+        let keep_one = self.page != super::Page::Welcome;
         let mut chips = |ui: &mut egui::Ui, spoken: &[String]| {
             let n = spoken.len();
             for k in 0..n {
                 let i = if at_end { n - 1 - k } else { k };
                 let name = lang_label(&spoken[i]);
-                if ui::removable_chip(ui, &name, trf("Remove {{language}}", &[("language", &name)])) {
+                // In the settings one always stays, as in Handy.
+                let tip = if keep_one && n == 1 { String::new() } else { trf("Remove {{language}}", &[("language", &name)]) };
+                if ui::removable_chip(ui, &name, tip) {
                     remove = Some(i);
                 }
             }
@@ -139,23 +153,23 @@ impl App {
         } else {
             ui::combo("add_language").width(200.0)
         };
-        let r = combo.selected_text(shown).height(340.0).show_ui(ui, |ui| {
+        let r = combo.selected_text(shown).height(340.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
             ui.set_min_width(220.0);
-            let r = ui::label(ui.add(egui::TextEdit::singleline(q).hint_text(tr("Search languages")).desired_width(f32::INFINITY)), Some(tr("Search languages")));
-            if !r.has_focus() && q.is_empty() {
-                r.request_focus();
-            }
-            let hits: Vec<&String> = rec.iter().filter(|c| !spoken.contains(c) && matches(c, q)).collect();
+            let enter = search_box(ui, q, "Search languages");
+            let hits = search(rec.iter().filter(|c| !spoken.contains(c)), q);
             if hits.is_empty() {
                 ui.label(RichText::new(trf("No language matches “{{query}}”", &[("query", q)])).weak());
             }
-            for code in hits {
-                if ui.selectable_label(false, lang_label(code)).clicked() {
+            for (i, code) in hits.into_iter().enumerate() {
+                if ui.selectable_label(enter && i == 0, lang_label(code)).clicked() || (enter && i == 0) {
                     spoken.push(code.clone());
                     q.clear();
                 }
             }
         });
+        if r.response.clicked() {
+            q.clear();
+        }
         ui::named(&r.response, &label);
         r.response.on_hover_text(label);
         if at_end {
@@ -240,28 +254,26 @@ impl App {
         };
         let q = &mut self.lang_search;
         let shown = lang_label(&active);
-        let r = ui::combo("model_language").selected_text(&shown).width(CTRL_W).height(360.0).show_ui(ui, |ui| {
-            let r = ui::label(ui.add(egui::TextEdit::singleline(q).hint_text(tr("Search languages...")).desired_width(f32::INFINITY)), Some(tr("Search languages...")));
-            if !r.has_focus() && q.is_empty() {
-                r.request_focus();
-            }
+        let r = ui::combo("model_language").selected_text(&shown).width(CTRL_W).height(360.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
+            let mut enter = search_box(ui, q, "Search languages...");
             let mut pick = |ui: &mut egui::Ui, code: &str, enabled: bool, tip: &str| {
                 let r = ui.add_enabled(enabled, egui::Button::selectable(active == code, lang_label(code)));
                 let r = if tip.is_empty() { r } else { r.on_disabled_hover_text(tr(tip)) };
-                if r.clicked() {
+                if r.clicked() || (enabled && std::mem::take(&mut enter)) {
                     t.language = code.to_string();
+                    ui.close();
                 }
             };
             let mut shown = 0;
-            if matches("auto", q) {
+            if tr("Auto").to_lowercase().starts_with(&q.trim().to_lowercase()) {
                 pick(ui, "auto", auto_ok, "Auto is disabled");
                 shown += 1;
             }
-            for c in main.iter().filter(|c| matches(c, q)) {
+            for c in search(main, q) {
                 pick(ui, c, true, "");
                 shown += 1;
             }
-            let rest: Vec<&String> = others.iter().filter(|c| matches(c, q)).collect();
+            let rest = search(&others, q);
             if !rest.is_empty() && shown > 0 {
                 ui.separator();
             }
@@ -273,6 +285,9 @@ impl App {
                 ui.label(RichText::new(tr("No languages found")).weak());
             }
         });
+        if r.response.clicked() {
+            q.clear();
+        }
         ui::named(&r.response, &shown);
     }
 

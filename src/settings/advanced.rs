@@ -66,19 +66,19 @@ impl App {
                 "Paste Method",
                 "Choose how text is inserted. Direct: simulates typing via system input. None: skips paste, only updates history/clipboard.",
                 |ui| {
-                    ui::choice(
-                        ui,
-                        "paste",
-                        &mut o.paste_method,
-                        &[
-                            ("ctrl_v", &clip),
-                            ("ctrl_shift_v", "Clipboard (Ctrl+Shift+V)"),
-                            ("shift_insert", "Clipboard (Shift+Insert)"),
-                            ("direct", "Direct"),
-                            ("none", "None"),
-                            ("external_script", "External Script"),
-                        ],
-                    );
+                    let mut ways = vec![
+                        ("ctrl_v", clip.as_str()),
+                        ("ctrl_shift_v", "Clipboard (Ctrl+Shift+V)"),
+                        ("shift_insert", "Clipboard (Shift+Insert)"),
+                        ("direct", "Direct"),
+                        ("none", "None"),
+                        ("external_script", "External Script"),
+                    ];
+                    // Macs have no such shortcuts. One set by hand still shows.
+                    if cfg!(target_os = "macos") {
+                        ways.retain(|w| !matches!(w.0, "ctrl_shift_v" | "shift_insert") || w.0 == o.paste_method);
+                    }
+                    ui::choice(ui, "paste", &mut o.paste_method, &ways);
                 },
             );
             #[cfg(target_os = "linux")]
@@ -96,7 +96,9 @@ impl App {
             }
             if o.paste_method == "external_script" {
                 ui::row(ui, "", "", |ui| {
-                    ui::text_field(ui, &mut o.script, "C:\\path\\to\\your\\script.ps1"); // no-tr
+                    let hint = if cfg!(windows) { "C:\\path\\to\\your\\script.ps1" } else { "/path/to/your/script.sh" }; // no-tr
+                    let r = ui::text_field(ui, &mut o.script, hint);
+                    ui::label(r, Some(tr("External Script")));
                 });
             }
             ui::row(
@@ -324,7 +326,8 @@ pub(super) fn word_chips(ui: &mut egui::Ui, words: &mut Vec<String>, input: &mut
     if let Some(i) = remove {
         words.remove(i);
     }
-    let word = input.trim().to_string();
+    // As Handy: no quotes or brackets, and nothing that is no word.
+    let word: String = input.replace(['<', '>', '"', '\''], "").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(50).collect();
     let duplicate = !word.is_empty() && words.iter().any(|w| w.eq_ignore_ascii_case(&word));
     ui.horizontal(|ui| {
         let resp = ui.add_sized(
