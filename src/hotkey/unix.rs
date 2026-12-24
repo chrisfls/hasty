@@ -13,7 +13,7 @@ use std::time::Instant;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
-use super::{send, Combo, KeyEvent, Slot, ALT, BINDINGS, CTRL, HELD, MODE, NONE, SHIFT, TX, WIN};
+use super::{send, Combo, KeyEvent, Slot, ALT, BINDINGS, CTRL, HELD, HOOK, MODE, NONE, SHIFT, TX, WIN};
 
 thread_local! {
     static MANAGER: RefCell<Option<GlobalHotKeyManager>> = const { RefCell::new(None) };
@@ -24,6 +24,9 @@ thread_local! {
 static SLOTS: Mutex<Vec<(u32, Slot)>> = Mutex::new(Vec::new());
 /// Set while the settings panel captures a new shortcut, so the combo reaches it.
 static SUSPENDED: AtomicBool = AtomicBool::new(false);
+/// Set while macOS keeps the keys from the watcher (secure_input.rs), so its
+/// shortcuts are registered here as far as they can be.
+static STAND_IN: AtomicBool = AtomicBool::new(false);
 
 pub fn install(tx: Sender<KeyEvent>) {
     let _ = TX.set(Mutex::new(tx));
@@ -59,6 +62,16 @@ fn on_event(e: GlobalHotKeyEvent) {
 
 pub fn suspend(on: bool) {
     SUSPENDED.store(on, Ordering::Relaxed);
+}
+
+/// Whether to stand in for the watcher. One in use goes on until it is let
+/// go, or its release would be missed.
+#[cfg(target_os = "macos")]
+pub fn stand_in(on: bool, recording: bool) {
+    if (on || HELD.lock().unwrap().is_none()) && STAND_IN.swap(on, Ordering::Relaxed) != on {
+        crate::log!("hotkeys: Secure Input is {}", if on { "on; registering the shortcuts it hides with either side's modifier" } else { "off" });
+        sync_registered(recording);
+    }
 }
 
 fn hotkey_of(c: Combo) -> Option<HotKey> {
@@ -128,6 +141,13 @@ pub fn sync_registered(recording: bool) {
             wanted.extend(b.takes().map(|(c, a)| (c, Slot::Action(a))));
             if recording {
                 wanted.push((b.cancel, Slot::Cancel));
+            }
+            if STAND_IN.load(Ordering::Relaxed) && MODE.load(Ordering::Relaxed) == HOOK {
+                for (c, slot) in super::keys::stand_ins() {
+                    if (recording || slot != Slot::Cancel) && wanted.iter().all(|w| w.0 != c) {
+                        wanted.push((c, slot));
+                    }
+                }
             }
         }
         // An empty or disabled shortcut has no key.

@@ -12,7 +12,6 @@ use crate::config::{Config, Provider};
 use crate::log;
 use crate::util::expand_env;
 
-
 /// The processed text. Err (with the reason) when the provider failed;
 /// the caller then keeps the transcript, as Handy does.
 pub fn run(cfg: &Config, text: &str) -> Result<String, String> {
@@ -38,6 +37,7 @@ pub fn run(cfg: &Config, text: &str) -> Result<String, String> {
             http(p, &prompt, until)
         }),
         "openai" | "anthropic" => http(p, &prompt, until),
+        "apple" => crate::apple::ask(cfg.prompt().replace("${output}", "").trim(), text, until),
         _ if p.command.is_empty() => Err("empty command".into()),
         _ => exec(&p.command, &prompt, text, until),
     };
@@ -238,7 +238,7 @@ fn collect(mut from: impl Read + Send + 'static) -> impl FnOnce() -> String {
     }
 }
 
-fn exec(argv: &[String], stdin: &str, transcript: &str, until: Instant) -> Result<String, String> {
+pub(crate) fn exec(argv: &[String], stdin: &str, transcript: &str, until: Instant) -> Result<String, String> {
     let argv: Vec<String> = argv.iter().map(|a| expand_env(a)).collect();
     let program = resolve(&argv[0]).ok_or_else(|| format!("'{}' not found in PATH", argv[0]))?;
     let mut child = crate::util::quiet_command(&program)

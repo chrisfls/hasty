@@ -1,11 +1,15 @@
 //! Handy's keyboard diagnostic: for a few seconds, counts the keyboard and
-//! mouse events a low-level hook receives. Only counts are kept, never which
-//! keys were pressed. No key events while you type means something (an
-//! elevated window, security software, a remote session) keeps hooks from
-//! seeing input, so hasty's shortcuts cannot work either.
+//! mouse events that reach hasty: a low-level hook on Windows, an event tap on
+//! macOS and /dev/input on Linux. Only counts are kept, never which keys were
+//! pressed. No key events while you type means something (an elevated window,
+//! security software, a remote session, macOS Secure Input) keeps programs
+//! from seeing input, so the shortcuts hasty watches for cannot work either.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
+
+use crate::secure_input;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -31,6 +35,11 @@ static KEY_UP: AtomicU32 = AtomicU32::new(0);
 static MODS: AtomicU32 = AtomicU32::new(0);
 static MOUSE: AtomicU32 = AtomicU32::new(0);
 static RUNNING: AtomicBool = AtomicBool::new(false);
+/// Why the last run failed.
+static ERROR: Mutex<Option<String>> = Mutex::new(None);
+/// Whether Secure Input was on at either end of the last run, and through
+/// which process.
+static SECURE: Mutex<(bool, Option<(i32, String)>)> = Mutex::new((false, None));
 
 /// The counts so far (live while a run is going).
 pub fn counts() -> Counts {
@@ -46,19 +55,38 @@ pub fn running() -> bool {
     RUNNING.load(Ordering::Relaxed)
 }
 
+pub fn error() -> Option<String> {
+    ERROR.lock().unwrap().clone()
+}
+
+pub fn secure() -> (bool, Option<(i32, String)>) {
+    SECURE.lock().unwrap().clone()
+}
+
+/// One run in the calling thread.
+fn count(secs: u64) -> Result<(), String> {
+    for c in [&KEY_DOWN, &KEY_UP, &MODS, &MOUSE] {
+        c.store(0, Ordering::Relaxed);
+    }
+    *ERROR.lock().unwrap() = None;
+    let before = secure_input::on();
+    let r = listen(Duration::from_secs(secs));
+    let on = before || secure_input::on();
+    *SECURE.lock().unwrap() = (on, if on { secure_input::holder() } else { None });
+    *ERROR.lock().unwrap() = r.clone().err();
+    RUNNING.store(false, Ordering::SeqCst);
+    r
+}
+
 /// Starts a run of `secs` on its own thread. Returns false when one runs.
 pub fn start(secs: u64) -> bool {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return false;
     }
-    for c in [&KEY_DOWN, &KEY_UP, &MODS, &MOUSE] {
-        c.store(0, Ordering::Relaxed);
-    }
     std::thread::spawn(move || {
-        if let Err(e) = listen(Duration::from_secs(secs)) {
+        if let Err(e) = count(secs) {
             crate::log!("keyboard diagnostic failed: {e}");
         }
-        RUNNING.store(false, Ordering::SeqCst);
     });
     true
 }
@@ -68,12 +96,7 @@ pub fn run(secs: u64) -> Result<Counts, String> {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return Err("a diagnostic is already running".into());
     }
-    for c in [&KEY_DOWN, &KEY_UP, &MODS, &MOUSE] {
-        c.store(0, Ordering::Relaxed);
-    }
-    let r = listen(Duration::from_secs(secs));
-    RUNNING.store(false, Ordering::SeqCst);
-    r.map(|_| counts())
+    count(secs).map(|_| counts())
 }
 
 #[cfg(windows)]
@@ -126,6 +149,23 @@ fn listen(d: Duration) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn listen(_d: Duration) -> Result<(), String> {
-    Err("the keyboard diagnostic runs on Windows only".into())
+fn listen(d: Duration) -> Result<(), String> {
+    let listener = handy_keys::KeyboardListener::new().map_err(|e| e.to_string())?;
+    let end = std::time::Instant::now() + d;
+    while let Some(left) = end.checked_duration_since(std::time::Instant::now()) {
+        match listener.recv_timeout(left) {
+            Ok(e) => {
+                let count = match e.key {
+                    Some(k) if k.to_string().to_lowercase().starts_with("mouse") => &MOUSE,
+                    Some(_) if e.is_key_down => &KEY_DOWN,
+                    Some(_) => &KEY_UP,
+                    None => &MODS,
+                };
+                count.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(handy_keys::Error::Timeout) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
 }

@@ -13,11 +13,11 @@ use crate::worker::Msg;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
-pub use win::{listen, running, send};
+pub use win::{listen, model_state, running, send};
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-pub use unix::{listen, running, send};
+pub use unix::{listen, model_state, running, send};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
@@ -34,6 +34,25 @@ pub enum Command {
     Suspend = 7,
     Resume = 8,
     ToggleTranslate = 9,
+    /// From the settings panel: where the selected model is. The one command
+    /// with an answer; see `model_state`.
+    ModelState = 10,
+}
+
+/// Whether the selected model is in memory. No value is 1, which hasty 0.2.0
+/// answers to everything on Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ModelState {
+    Unloaded = 2,
+    Loading = 3,
+    Loaded = 4,
+}
+
+impl ModelState {
+    fn from(v: usize) -> Option<ModelState> {
+        [ModelState::Unloaded, ModelState::Loading, ModelState::Loaded].into_iter().find(|s| *s as usize == v)
+    }
 }
 
 impl Command {
@@ -48,6 +67,7 @@ impl Command {
             7 => Command::Suspend,
             8 => Command::Resume,
             9 => Command::ToggleTranslate,
+            10 => Command::ModelState,
             _ => return None,
         })
     }
@@ -61,7 +81,7 @@ impl Command {
             Command::Cancel => "--cancel",
             Command::Settings => "settings",
             Command::Quit => "--quit",
-            Command::PanelClosed | Command::Suspend | Command::Resume => "",
+            Command::PanelClosed | Command::Suspend | Command::Resume | Command::ModelState => "",
         }
     }
 }
@@ -85,6 +105,8 @@ pub fn dispatch(c: Command) {
         Command::PanelClosed => crate::tray::panel_closed(),
         Command::Suspend => crate::tray::post(crate::tray::Main::Suspend(true)),
         Command::Resume => crate::tray::post(crate::tray::Main::Suspend(false)),
+        // The listener answered it.
+        Command::ModelState => {}
     }
 }
 

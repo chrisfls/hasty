@@ -60,6 +60,8 @@ pub enum Doing {
     Nothing = 0,
     Recording = 1,
     Transcribing = 2,
+    /// Nothing, while macOS keeps some shortcuts from hasty.
+    Blocked = 3,
 }
 
 fn doing() -> Doing {
@@ -116,16 +118,27 @@ pub fn icon_rgba(doing: Doing) -> (Vec<u8>, u32) {
     let disc = |c| Shape::Disc { x: 16.0, y: 16.0, r: 15.5, c };
     let bar = |x: f32, h: f32| Shape::Bar { x: x - 1.5, y: 16.0 - h / 2.0, w: 3.0, h, r: 1.5, c: WHITE };
     let dot = |x| Shape::Disc { x, y: 16.0, r: 2.7, c: WHITE };
-    let shapes = match doing {
-        Doing::Nothing => vec![
+    let rest = || {
+        vec![
             disc([0xe0, 0x62, 0x9e]),
             Shape::Bar { x: 12.0, y: 6.0, w: 8.0, h: 13.0, r: 4.0, c: WHITE },
             Shape::Line { a: (16.0, 19.0), b: (16.0, 25.0), w: 2.4, c: WHITE },
             Shape::Line { a: (12.0, 25.0), b: (20.0, 25.0), w: 2.0, c: WHITE },
-        ],
+        ]
+    };
+    let mut shapes = match doing {
+        Doing::Nothing | Doing::Blocked => rest(),
         Doing::Recording => vec![disc([0xe0, 0x30, 0x38]), bar(6.5, 5.0), bar(11.25, 11.0), bar(16.0, 18.0), bar(20.75, 11.0), bar(25.5, 5.0)],
         Doing::Transcribing => vec![disc([0x7c, 0x4d, 0xc4]), dot(8.5), dot(16.0), dot(23.5)],
     };
+    if doing == Doing::Blocked {
+        const INK: Rgb = [0x20, 0x18, 0x00];
+        shapes.extend([
+            Shape::Disc { x: 24.5, y: 24.5, r: 7.5, c: [0xf5, 0xa6, 0x23] },
+            Shape::Line { a: (24.5, 20.5), b: (24.5, 25.0), w: 2.2, c: INK },
+            Shape::Disc { x: 24.5, y: 28.2, r: 1.3, c: INK },
+        ]);
+    }
     let mut c = Canvas::new(64, 64, 2.0);
     shapes.iter().for_each(|s| c.draw(s));
     (c.px, 64)
@@ -137,9 +150,34 @@ pub struct App {
     tx: Sender<Msg>,
     no_tray: bool,
     tray: Option<platform::Tray>,
+    /// macOS keeps some shortcuts from hasty.
+    blocked: bool,
+    #[cfg(target_os = "macos")]
+    secure: crate::secure_input::Watch,
+    #[cfg(target_os = "macos")]
+    looked: std::time::Instant,
 }
 
 impl App {
+    /// Looks once a second whether Secure Input hides shortcuts.
+    #[cfg(target_os = "macos")]
+    pub fn tick(&mut self) {
+        if self.looked.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.looked = std::time::Instant::now();
+        self.secure.look();
+        let hidden = self.secure.lasts() && hotkey::quiet_under_secure_input(&self.cfg) > 0;
+        hotkey::stand_in(hidden, busy());
+        if hidden != self.blocked {
+            self.blocked = hidden;
+            if let (true, Some(name)) = (hidden, &self.secure.holder) {
+                log!("Secure Input may come from {name}");
+            }
+            self.sync_tray();
+        }
+    }
+
     fn want_tray(&self) -> bool {
         self.cfg.app.show_tray_icon && !self.no_tray
     }
@@ -151,12 +189,13 @@ impl App {
             self.tray = None;
             return;
         }
-        let (items, tip) = build_menu(&self.cfg, busy());
+        let (items, tip) = build_menu(&self.cfg, busy(), self.blocked);
+        let shown = if self.blocked && !busy() { Doing::Blocked } else { doing() };
         if self.tray.is_none() {
             self.tray = platform::Tray::new(&items, &tip);
         }
         if let Some(t) = &mut self.tray {
-            t.set(&items, &tip, doing());
+            t.set(&items, &tip, shown);
         }
     }
 
@@ -231,7 +270,17 @@ pub fn run(cfg: Config, launch: Launch) {
     ipc::listen(tx.clone());
     watch_config(tx.clone());
 
-    let mut app = App { cfg, tx, no_tray: launch.no_tray, tray: None };
+    let mut app = App {
+        cfg,
+        tx,
+        no_tray: launch.no_tray,
+        tray: None,
+        blocked: false,
+        #[cfg(target_os = "macos")]
+        secure: Default::default(),
+        #[cfg(target_os = "macos")]
+        looked: std::time::Instant::now(),
+    };
     app.sync_tray();
     let cfg = &app.cfg;
 
@@ -311,7 +360,7 @@ fn on_menu(id: &str, tx: &Sender<Msg>) -> bool {
         }
     };
     match id {
-        "settings" => util::launch_settings(),
+        "settings" | "secure_input" => util::launch_settings(),
         "copy_last" => {
             if let Some(text) = last_transcript() {
                 if let Ok(mut cb) = arboard::Clipboard::new() {
@@ -347,10 +396,15 @@ fn on_menu(id: &str, tx: &Sender<Msg>) -> bool {
     false
 }
 
-/// The menu for this config and state, and the tooltip.
-fn build_menu(cfg: &Config, busy: bool) -> (Vec<Item>, String) {
+/// The menu for this config and state, and the tooltip. `blocked` says that
+/// macOS keeps some shortcuts from hasty.
+fn build_menu(cfg: &Config, busy: bool, blocked: bool) -> (Vec<Item>, String) {
     let version = format!("hasty v{}", env!("CARGO_PKG_VERSION"));
     let version_i = action("version", &version, false);
+    let mut head = vec![version_i, Item::Separator];
+    if blocked {
+        head.extend([action("secure_input", &t("⚠ Shortcuts blocked by Secure Input"), true), Item::Separator]);
+    }
     let copy_i = action("copy_last", &t("Copy Last Transcript"), last_transcript().is_some());
     let tail = |m: &mut Vec<Item>| {
         m.push(Item::Separator);
@@ -360,7 +414,8 @@ fn build_menu(cfg: &Config, busy: bool) -> (Vec<Item>, String) {
         m.push(action("quit", &t("Quit"), true));
     };
     if busy {
-        let mut m = vec![version_i, Item::Separator, action("cancel", &t("Cancel"), true), Item::Separator, copy_i];
+        let mut m = head;
+        m.extend([action("cancel", &t("Cancel"), true), Item::Separator, copy_i]);
         tail(&mut m);
         return (m, version);
     }
@@ -373,7 +428,8 @@ fn build_menu(cfg: &Config, busy: bool) -> (Vec<Item>, String) {
         .filter(|e| e.installed())
         .map(|e| check(format!("model:{}", e.config_value()), &e.name, true, e.is_selected(&cfg.engine.model)))
         .collect();
-    let mut m = vec![version_i, Item::Separator, copy_i, Item::Separator, Item::Sub { label: model_label, items: models }];
+    let mut m = head;
+    m.extend([copy_i, Item::Separator, Item::Sub { label: model_label, items: models }]);
     if let Some(lang) = selected.and_then(|e| language_submenu(cfg, e)) {
         m.push(lang);
     }
@@ -455,7 +511,7 @@ mod tests {
     /// keep them in, as raw RGBA.
     #[test]
     fn icons_differ_by_state() {
-        let all = [Doing::Nothing, Doing::Recording, Doing::Transcribing].map(icon_rgba);
+        let all = [Doing::Nothing, Doing::Recording, Doing::Transcribing, Doing::Blocked].map(icon_rgba);
         for (i, (px, n)) in all.iter().enumerate() {
             assert_eq!(px.len(), (n * n * 4) as usize);
             assert_eq!(px[3], 0, "clear corners");

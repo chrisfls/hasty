@@ -18,7 +18,7 @@ pub const SKILL: &str = include_str!("../skills/hasty/SKILL.md");
 /// Options that take a value.
 const VALUED: &[&str] = &[
     "-f", "--transcribe-file", "--model", "--device-index", "--repeat", "--language", "-n", "--dir", "--kind",
-    "--base-url", "--api-key", "--model-id", "--prompt", "--provider",
+    "--base-url", "--api-key", "--model-id", "--prompt", "--provider", "--secs",
 ];
 
 #[derive(Default)]
@@ -235,7 +235,10 @@ fn diagnose(a: &Args) -> Result<i32, String> {
     let secs: u64 = a.opt("--secs").map(|s| s.parse().map_err(|_| format!("--secs: '{s}' is not a number"))).transpose()?.unwrap_or(10);
     eprintln!("Listening for {secs}s: press your shortcut a few times. Only event counts are recorded, never which keys.");
     let c = crate::kbdiag::run(secs)?;
-    let verdict = if c.ok() {
+    let (secure, holder) = crate::kbdiag::secure();
+    let verdict = if secure && c.key_down == 0 {
+        "secure_input"
+    } else if c.ok() {
         "ok"
     } else if c.none() {
         "no_events"
@@ -243,16 +246,23 @@ fn diagnose(a: &Args) -> Result<i32, String> {
         "suspicious"
     };
     if a.flag("--json") {
-        let v = serde_json::json!({"key_down": c.key_down, "key_up": c.key_up, "modifiers": c.modifiers, "mouse": c.mouse, "verdict": verdict});
+        let mut v = serde_json::json!({"key_down": c.key_down, "key_up": c.key_up, "modifiers": c.modifiers, "mouse": c.mouse, "verdict": verdict});
+        if cfg!(target_os = "macos") {
+            v["secure_input"] = serde_json::json!({"on": secure, "pid": holder.as_ref().map(|h| h.0), "name": holder.as_ref().map(|h| &h.1)});
+        }
         println!("{v}");
     } else {
+        if secure {
+            println!("Secure Input is on, {}", holder.map_or("by no visible program".into(), |(pid, name)| format!("maybe from {name} (pid {pid})")));
+        }
         println!("key down {}  key up {}  modifiers {}  mouse {}", c.key_down, c.key_up, c.modifiers, c.mouse);
         println!(
             "{}",
             match verdict {
+                "secure_input" => "Secure Input is blocking key events: shortcuts with a key and one side's modifier, or fn, cannot work as they are until it ends.",
                 "ok" => "Key events are reaching hasty normally.",
                 "no_events" => "No events captured. Did you press any keys during the test?",
-                _ => "Modifier or mouse events arrived but no key events: something (an elevated window, security software, a remote session) keeps hooks from seeing keys.",
+                _ => "Modifier or mouse events arrived but no key events: something (an elevated window, security software, a remote session) keeps programs from seeing keys.",
             }
         );
     }
@@ -868,7 +878,7 @@ fn provider_cmd(a: &Args) -> Result<i32, String> {
             } else {
                 for p in &pp.providers {
                     let mark = if pp.enabled && p.name == pp.provider { "*" } else { " " };
-                    let what = if p.kind == "command" { p.command.join(" ") } else { format!("{} {}", p.base_url, p.model) };
+                    let what = if p.kind == "command" { p.command.join(" ") } else if p.kind == "apple" { crate::apple::OFFERED.then_some("on this Mac").unwrap_or("only on Macs with Apple Silicon").into() } else { format!("{} {}", p.base_url, p.model) };
                     println!("{mark} {:<18} {:<10} {what}", p.name, p.kind);
                 }
                 println!("(* = used by the post-process hotkey; post-processing is {})", if pp.enabled { "on" } else { "off" });
@@ -882,6 +892,9 @@ fn provider_cmd(a: &Args) -> Result<i32, String> {
         }
         "models" => {
             let p = &pp.providers[find(pp, a.need(2, "a provider name")?)?];
+            if matches!(p.kind.as_str(), "command" | "apple") {
+                return Err(format!("'{}' has no list of models", p.name));
+            }
             for m in postprocess::list_models(p)? {
                 println!("{m}");
             }
@@ -902,8 +915,8 @@ fn provider_cmd(a: &Args) -> Result<i32, String> {
                 return Err(format!("'{name}' exists; change it with `hasty provider set`"));
             }
             let kind = a.opt("--kind").unwrap_or(if a.rest.is_empty() { "openai" } else { "command" }).to_string();
-            if !["command", "openai", "anthropic"].contains(&kind.as_str()) {
-                return Err("--kind is command, openai or anthropic".into());
+            if !["command", "openai", "anthropic", "apple"].contains(&kind.as_str()) {
+                return Err("--kind is command, openai, anthropic or apple (Apple Intelligence)".into());
             }
             if kind == "command" && a.rest.is_empty() {
                 return Err("give the command after --, as in `hasty provider add claude -- claude -p`".into());
@@ -1108,7 +1121,7 @@ Run
   hasty settings [page]          open the settings panel
                                  (general models advanced post history debug about
                                  experimental welcome)
-  hasty diagnose [--secs <n>] [--json]   Windows: Handy's keyboard diagnostic, do key events reach hasty?
+  hasty diagnose [--secs <n>] [--json]   Handy's keyboard diagnostic: do key events reach hasty?
 
 Control the running hasty (Handy's flags)
   hasty --toggle-transcription   start or finish a recording (starts hasty if needed)
@@ -1169,6 +1182,7 @@ mod tests {
         let a = Args::parse(&v(&["provider", "add", "c", "--", "claude", "-p"])).unwrap();
         assert_eq!(a.rest, v(&["claude", "-p"]));
         assert!(Args::parse(&v(&["-f"])).is_err());
+        assert_eq!(Args::parse(&v(&["diagnose", "--secs", "3"])).unwrap().opt("--secs"), Some("3"));
     }
 
     #[test]

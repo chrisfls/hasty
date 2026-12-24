@@ -12,6 +12,8 @@ use crate::engine::SAMPLE_RATE;
 
 #[cfg(target_os = "macos")]
 mod headset_macos;
+#[cfg(target_os = "macos")]
+pub use headset_macos::{default_output, muted, set_muted};
 
 /// Last input level (RMS, f32 bits) for the overlay meter.
 pub static LEVEL: AtomicU32 = AtomicU32::new(0);

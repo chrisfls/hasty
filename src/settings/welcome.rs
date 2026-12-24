@@ -3,15 +3,18 @@
 //! try in a note, and done. Debug can replay it as a preview, which keeps
 //! every choice out of the config.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use eframe::egui::{self, vec2, Align, Color32, CornerRadius, Margin, RichText, Stroke};
+use serde::{Deserialize, Serialize};
 
-use super::general::lang_label;
+use super::general::{device_combo, lang_label};
 use super::history::clock;
 use super::models::{grade_badge, speed_bars};
 use super::ui::{self, tr, trf, Weight, ACCENT, DANGER, GOOD};
 use super::{App, Page};
+use crate::config::Config;
 use crate::{catalog, i18n, util};
 
 const W: f32 = 560.0;
@@ -20,13 +23,28 @@ const W: f32 = 560.0;
 pub(super) const SCREENS: [(Step, &str); 5] =
     [(Step::Languages, "Languages"), (Step::Permission, "Permissions"), (Step::Model, "Speech model"), (Step::Try, "Give it a try!"), (Step::Done, "You're all set")];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(super) enum Step {
     Languages,
     Permission,
     Model,
     Try,
     Done,
+}
+
+/// What a welcome closed halfway goes on from, as Handy's does. The rest of
+/// the choices are in the config.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Progress {
+    step: Step,
+    model: String,
+    show_all: bool,
+    at_login: bool,
+}
+
+fn progress_path() -> PathBuf {
+    Config::dir().join("welcome.json")
 }
 
 /// The welcome's own state, kept on the App.
@@ -40,6 +58,8 @@ pub(super) struct Welcome {
     pub show_all: bool,
     pub note: String,
     pub at_login: bool,
+    /// What `welcome.json` has.
+    kept: Option<Progress>,
 }
 
 impl Welcome {
@@ -53,7 +73,33 @@ impl Welcome {
             show_all: false,
             note: String::new(),
             at_login: util::autostart_enabled(),
+            kept: None,
         }
+    }
+
+    /// Goes on from `p`. A permission still withheld comes first, since the
+    /// steps after it need it.
+    fn resume(&mut self, p: Progress) {
+        let steps = self.steps();
+        let at = |s: Step| steps.iter().position(|x| *x == s);
+        let last = at(Step::Permission).unwrap_or(steps.len());
+        self.step = at(p.step).or(at(Step::Model)).unwrap_or(0).min(last);
+        (self.model, self.show_all, self.at_login) = (p.model.clone(), p.show_all, p.at_login);
+        self.kept = Some(p);
+    }
+
+    /// Writes down where it stands, when that changed.
+    fn keep(&mut self) {
+        let steps = self.steps();
+        let step = steps[self.step.min(steps.len() - 1)];
+        let now = Progress { step, model: self.model.clone(), show_all: self.show_all, at_login: self.at_login };
+        if self.preview || self.kept.as_ref() == Some(&now) {
+            return;
+        }
+        if let Err(e) = std::fs::write(progress_path(), serde_json::to_string(&now).unwrap_or_default()) {
+            crate::log!("welcome: cannot keep where it stands: {e}");
+        }
+        self.kept = Some(now);
     }
 
     fn steps(&self) -> Vec<Step> {
@@ -89,6 +135,9 @@ impl App {
         // A preview goes back to what is on the disk.
         self.save();
         let from = if self.page == Page::Welcome { Page::General } else { self.page };
+        if preview.is_none() {
+            let _ = std::fs::remove_file(progress_path());
+        }
         self.start_welcome(preview.is_some(), from);
         if let (Some(step), Some(w)) = (preview, &mut self.welcome) {
             w.ask |= step == Step::Permission;
@@ -97,9 +146,15 @@ impl App {
         self.page = Page::Welcome;
     }
 
-    /// Starts the welcome.
+    /// Starts the welcome, or goes on with the one closed halfway.
     pub(super) fn start_welcome(&mut self, preview: bool, from: Page) {
-        self.welcome = Some(Welcome::new(preview, from));
+        let mut w = Welcome::new(preview, from);
+        if !preview {
+            if let Some(p) = std::fs::read_to_string(progress_path()).ok().and_then(|s| serde_json::from_str(&s).ok()) {
+                w.resume(p);
+            }
+        }
+        self.welcome = Some(w);
         // Start from the system's languages, as Handy does.
         let t = &mut self.cfg.transcription;
         if t.spoken_languages.is_empty() {
@@ -122,6 +177,7 @@ impl App {
             self.sync_buffers();
         } else {
             self.cfg.app.onboarded = true;
+            let _ = std::fs::remove_file(progress_path());
             if w.at_login != util::autostart_enabled() {
                 util::set_autostart(w.at_login);
                 self.autostart = w.at_login;
@@ -189,6 +245,9 @@ impl App {
         });
         if exit {
             self.close_welcome();
+        }
+        if let Some(w) = &mut self.welcome {
+            w.keep();
         }
     }
 
@@ -478,6 +537,7 @@ impl App {
         self.download_status(ui);
         ui::card(ui, "", |ui| {
             self.hotkey(ui, "transcribe", "Your shortcut is", "");
+            ui::row(ui, "Microphone", "", |ui| device_combo(ui, "welcome-mic", &mut self.cfg.audio.microphone, &mut self.mics, crate::audio::input_devices));
         });
         let keys = ui::pretty_keys(&self.cfg.hotkeys.transcribe);
         let hold = self.cfg.hotkeys.mode != "toggle";
@@ -604,4 +664,27 @@ fn model_card(ui: &mut egui::Ui, e: &catalog::Entry, line: &str, selected: bool,
     ui::focus_ring(ui, &r, r.rect, 10.0);
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, &e.name));
     r.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn goes_on_where_it_stopped() {
+        let at = |ask: bool, step: &str| {
+            let mut w = Welcome::new(true, Page::General);
+            w.ask = ask;
+            w.resume(serde_json::from_str(&format!(r#"{{"step":"{step}","model":"m","show_all":true,"at_login":true}}"#)).unwrap());
+            assert!(w.model == "m" && w.show_all && w.at_login);
+            w.steps()[w.step]
+        };
+        assert_eq!(at(false, "try"), Step::Try);
+        assert_eq!(at(true, "permission"), Step::Permission);
+        // Granted since, which on macOS may take a restart.
+        assert_eq!(at(false, "permission"), Step::Model);
+        // Withdrawn since.
+        assert_eq!(at(true, "try"), Step::Permission);
+        assert_eq!(at(true, "languages"), Step::Languages);
+    }
 }

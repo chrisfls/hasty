@@ -25,6 +25,8 @@ mod unix;
 use unix as platform;
 
 pub use keys::Capture;
+#[cfg(target_os = "macos")]
+pub use unix::stand_in;
 pub use platform::install;
 #[cfg(windows)]
 pub use win::{on_hotkey, reinstall, OURS};
@@ -100,6 +102,10 @@ pub(crate) static TX: OnceLock<Mutex<Sender<KeyEvent>>> = OnceLock::new();
 pub static RECORDING: AtomicBool = AtomicBool::new(false);
 /// Which action's key is physically held, so its key-up is swallowed too.
 pub(crate) static HELD: Mutex<Option<(u32, Action)>> = Mutex::new(None);
+
+/// The shortcuts are global; tests that set them take turns.
+#[cfg(test)]
+static TESTS: Mutex<()> = Mutex::new(());
 
 fn parse(s: &str) -> Result<Combo, String> {
     let mut c = Combo::default();
@@ -265,6 +271,18 @@ pub fn needs_hook(s: &str) -> bool {
     parse(s).is_err() && keys::parse(s).is_ok()
 }
 
+/// How many of the shortcuts macOS Secure Input keeps from hasty, or leaves
+/// it only with either side's modifier.
+pub fn quiet_under_secure_input(cfg: &Config) -> usize {
+    let h = &cfg.hotkeys;
+    if !matches!(h.implementation.as_str(), "register_hotkey" | "none") {
+        let post = if cfg.post_process.enabled { h.transcribe_post_process.as_str() } else { "" };
+        let hidden = |s: &&str| parse(s).is_err() && keys::quiet_under_secure_input(s);
+        return [h.transcribe.as_str(), post, h.transcribe_translate.as_str()].iter().filter(|s| hidden(s)).count();
+    }
+    0
+}
+
 /// Turns a combo typed in the settings panel into the config spelling.
 pub fn normalize(s: &str) -> Result<String, String> {
     parse(s).map(drop).or_else(|e| keys::parse(s).map(drop).map_err(|_| e))?;
@@ -274,6 +292,21 @@ pub fn normalize(s: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_what_secure_input_hides() {
+        let mut c = Config::default();
+        c.hotkeys.implementation = "hook".into();
+        c.hotkeys.transcribe = "ctrl+space".into();
+        c.hotkeys.transcribe_post_process = "alt_right+e".into();
+        c.hotkeys.transcribe_translate = "fn+space".into();
+        c.post_process.enabled = false;
+        assert_eq!(quiet_under_secure_input(&c), 1);
+        c.post_process.enabled = true;
+        assert_eq!(quiet_under_secure_input(&c), 2);
+        c.hotkeys.implementation = "register_hotkey".into();
+        assert_eq!(quiet_under_secure_input(&c), 0);
+    }
 
     fn combo(s: &str) -> (u8, u32) {
         parse(s).map(|c| (c.mods, c.vk)).unwrap()
@@ -293,6 +326,7 @@ mod tests {
 
     #[test]
     fn a_bad_shortcut_leaves_the_others() {
+        let _one = TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let mut c = Config::default();
         c.hotkeys.transcribe = "f22".into();
         c.hotkeys.transcribe_post_process = "banana".into();

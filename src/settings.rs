@@ -30,7 +30,7 @@ use footer::Check;
 use icons::Icon;
 #[cfg(unix)]
 pub use ui::{fonts, medium};
-use ui::{p, tr, trf, Weight, ACCENT, DANGER, GOOD};
+use ui::{p, tr, trf, Weight, ACCENT, DANGER, GOOD, WARNING};
 
 pub const TITLE: &str = "hasty settings"; // no-tr
 
@@ -115,6 +115,8 @@ struct App {
     /// panel too, as quitting Handy closes its window.
     follow_main: bool,
     main_checked: Instant,
+    /// Where the running hasty has the selected model, when it says.
+    model_state: Option<crate::ipc::ModelState>,
 
     // General
     mics: Vec<String>,
@@ -157,6 +159,9 @@ struct App {
     new_text: bool,
     no_permission: bool,
     asked_permission: Instant,
+    secure: crate::secure_input::Watch,
+    /// The Secure Input warning is closed, until it ends.
+    secure_closed: bool,
     models_rx: Option<Receiver<Result<Vec<String>, String>>>,
     provider_models: Vec<String>,
     draft_for: String,
@@ -225,6 +230,7 @@ impl App {
             hotkeys_off: false,
             follow_main: crate::ipc::running(),
             main_checked: Instant::now(),
+            model_state: crate::ipc::model_state(),
             mics: crate::audio::input_devices(),
             outputs: crate::audio::output_devices(),
             channels: HashMap::new(),
@@ -256,6 +262,8 @@ impl App {
             new_text: true,
             no_permission: !(util::microphone_allowed() && util::accessibility_allowed()),
             asked_permission: Instant::now(),
+            secure: Default::default(),
+            secure_closed: false,
             provider_models: Vec::new(),
             draft_for: String::new(),
             draft_name: String::new(),
@@ -537,9 +545,12 @@ impl App {
         if self.asked_permission.elapsed() >= Duration::from_secs(1) {
             self.asked_permission = Instant::now();
             self.no_permission = !(util::microphone_allowed() && util::accessibility_allowed());
+            self.secure.look();
+            self.secure_closed &= self.secure.is_on();
         }
         let withheld = self.no_permission && self.page != Page::Welcome;
-        if !withheld && self.error.is_empty() {
+        let hidden = if self.secure.lasts() && !self.secure_closed { crate::hotkey::quiet_under_secure_input(&self.saved) } else { 0 };
+        if !withheld && self.error.is_empty() && hidden == 0 {
             return;
         }
         let w = (ui.available_width() - 48.0).min(MAX_W);
@@ -551,6 +562,9 @@ impl App {
                 ui.set_width(w);
                 if withheld {
                     self.permission_card(ui, true);
+                }
+                if hidden > 0 {
+                    self.secure_card(ui, hidden);
                 }
                 if self.error.is_empty() {
                     return;
@@ -577,6 +591,36 @@ impl App {
                 }
             });
         });
+    }
+
+    /// Which program may keep `n` shortcuts from hasty, as Handy's banner.
+    fn secure_card(&mut self, ui: &mut egui::Ui, n: usize) {
+        let count = n.to_string();
+        let text = match (&self.secure.holder, n) {
+            (Some(name), 1) => trf("{{name}} may be blocking 1 shortcut", &[("name", name)]),
+            (Some(name), _) => trf("{{name}} may be blocking {{count}} shortcuts", &[("name", name), ("count", &count)]),
+            (None, 1) => tr("macOS is temporarily blocking 1 shortcut"),
+            (None, _) => trf("macOS is temporarily blocking {{count}} shortcuts", &[("count", &count)]),
+        };
+        egui::Frame::new()
+            .fill(WARNING.gamma_multiply(0.15))
+            .stroke(Stroke::new(1.0, WARNING.gamma_multiply(0.5)))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.with_layout(ui::trail(Align::Center), |ui| {
+                    self.secure_closed = ui::icon_button(ui, icons::CLOSE, tr("Dismiss")).clicked();
+                    if ui.link(tr("How to fix")).clicked() {
+                        crate::update::open_url(crate::secure_input::HELP);
+                    }
+                    ui::column(ui, |ui| {
+                        let r = ui::wrapped(ui, RichText::new(&text).medium().color(ui::ink(ui, WARNING)), false);
+                        ui.ctx().accesskit_node_builder(r.id, |n| n.set_live(egui::accesskit::Live::Polite));
+                    });
+                });
+            });
+        ui.add_space(8.0);
     }
 
     fn draw_page(&mut self, ui: &mut egui::Ui) {
@@ -652,6 +696,7 @@ impl eframe::App for App {
             if !crate::ipc::running() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+            self.model_state = crate::ipc::model_state();
         }
         if self.capturing.is_some() != self.hotkeys_off {
             self.hotkeys_off = self.capturing.is_some();

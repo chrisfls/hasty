@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::Mutex;
 
-use super::{dispatch, Command, TX};
+use super::{dispatch, Command, ModelState, TX};
 use crate::worker::Msg;
 
 fn socket_path() -> PathBuf {
@@ -37,7 +37,9 @@ pub fn listen(tx: Sender<Msg>) {
                     for mut s in l.incoming().flatten() {
                         let mut b = [0u8; 1];
                         if s.read_exact(&mut b).is_ok() {
-                            if let Some(c) = Command::from(b[0] as usize) {
+                            if b[0] == Command::ModelState as u8 {
+                                let _ = s.write_all(&[crate::remote::selected_state() as u8]);
+                            } else if let Some(c) = Command::from(b[0] as usize) {
                                 crate::log!("remote command {c:?}");
                                 dispatch(c);
                             }
@@ -95,6 +97,17 @@ pub fn send(c: Command) -> bool {
         Ok(mut s) => s.write_all(&[c as u8]).is_ok(),
         Err(_) => false,
     }
+}
+
+/// Asks the running instance where its model is. None when none runs, or it is
+/// too old to say.
+pub fn model_state() -> Option<ModelState> {
+    let mut s = UnixStream::connect(socket_path()).ok()?;
+    s.set_read_timeout(Some(std::time::Duration::from_millis(200))).ok()?;
+    s.write_all(&[Command::ModelState as u8]).ok()?;
+    let mut b = [0u8; 1];
+    s.read_exact(&mut b).ok()?;
+    ModelState::from(b[0] as usize)
 }
 
 pub fn running() -> bool {

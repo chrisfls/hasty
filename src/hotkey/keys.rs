@@ -77,6 +77,27 @@ pub fn set(takes: Vec<(Hotkey, Action)>, cancel: Option<Hotkey>) {
     with(|w| (w.takes, w.cancel) = (takes, cancel));
 }
 
+/// Whether Secure Input hides `h` from the watcher: its keys do not come
+/// then, while modifiers and mouse buttons do.
+fn goes_quiet(h: &Hotkey) -> bool {
+    h.key.is_some_and(|k| !k.to_string().to_lowercase().starts_with("mouse"))
+}
+
+pub fn quiet_under_secure_input(s: &str) -> bool {
+    parse(s).is_ok_and(|h| goes_quiet(&h))
+}
+
+/// The shortcuts Secure Input hides, as near as the system can register
+/// them: with either side's modifier. One with `fn` has no such form.
+#[cfg(unix)]
+pub fn stand_ins() -> Vec<(super::Combo, Slot)> {
+    let near = |h: Hotkey| super::parse(&our_name(Hotkey { modifiers: either_side(h.modifiers), ..h })).ok();
+    with(|w| {
+        let all = w.takes.iter().map(|&(h, a)| (h, Slot::Action(a))).chain(w.cancel.map(|h| (h, Slot::Cancel)));
+        all.filter(|(h, _)| goes_quiet(h)).filter_map(|(h, s)| Some((near(h)?, s))).collect()
+    })
+}
+
 pub fn has_modifiers(action: Action) -> bool {
     with(|w| w.takes.iter().any(|(h, a)| *a == action && !h.modifiers.is_empty()))
 }
@@ -321,6 +342,22 @@ mod tests {
         assert_eq!(seen(&[ev(ctrl, Some(Key::Keypad7), true)]).as_deref(), Some("ctrl+numpad7"));
         #[cfg(not(target_os = "macos"))]
         assert!(super::super::parse(&seen(&[ev(Modifiers::CMD_LEFT, Some(Key::F9), true)]).unwrap()).is_ok_and(|c| c.mods == super::super::WIN));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secure_input_leaves_an_ordinary_shortcut() {
+        use super::super::{parse as plain, ALT, SHIFT};
+        let _one = super::super::TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let quiet: Vec<bool> = ["alt_right+e", "fn+space", "ctrl_right", "alt_left+mousex1"].iter().map(|s| quiet_under_secure_input(s)).collect();
+        assert_eq!(quiet, [true, true, false, false]);
+        let takes = [("alt_right+shift_left+e", Action::Transcribe), ("fn+space", Action::PostProcess), ("ctrl_right", Action::Translate)];
+        set(takes.map(|(s, a)| (parse(s).unwrap(), a)).into(), parse("ctrl_left+escape").ok());
+        let got = stand_ins();
+        set(Vec::new(), None);
+        assert_eq!(got.len(), 2);
+        assert!(got[0].1 == Slot::Action(Action::Transcribe) && got[0].0.mods == ALT | SHIFT && got[0].0.vk == plain("e").unwrap().vk);
+        assert!(got[1].1 == Slot::Cancel && got[1].0 == plain("ctrl+escape").unwrap());
     }
 
     #[test]

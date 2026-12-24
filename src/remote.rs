@@ -22,6 +22,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::config::Config;
 use crate::engine::{self, Engine, Info, Output, Take, SAMPLE_RATE};
+use crate::ipc::ModelState;
 use crate::log;
 
 /// A garbage length must not become a huge allocation. An hour is 230 MB.
@@ -391,6 +392,25 @@ impl Tries {
     }
 }
 
+/// The models with an engine, and whether each is in memory yet, for the
+/// settings panel.
+static ENGINES: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
+/// The model dictations use.
+static SELECTED: Mutex<PathBuf> = Mutex::new(PathBuf::new());
+
+pub fn select(model: PathBuf) {
+    *SELECTED.lock().unwrap() = model;
+}
+
+pub fn selected_state() -> ModelState {
+    let model = SELECTED.lock().unwrap().clone();
+    match ENGINES.lock().unwrap().iter().find(|e| e.0 == model) {
+        None => ModelState::Unloaded,
+        Some((_, false)) => ModelState::Loading,
+        Some((_, true)) => ModelState::Loaded,
+    }
+}
+
 /// How long the engine may stay silent over `samples` of audio before it
 /// counts as hung. A hang on the GPU is recovered from, so it should be
 /// caught soon; a slow CPU must not be mistaken for a hung one.
@@ -422,12 +442,22 @@ impl Remote {
         self.info.is_some()
     }
 
+    /// Tells the settings panel where the model is.
+    fn publish(&self) {
+        let mut all = ENGINES.lock().unwrap();
+        all.retain(|e| e.0 != self.model);
+        if self.proc.is_some() {
+            all.push((self.model.clone(), self.info.is_some()));
+        }
+    }
+
     /// Ends the engine; the system takes its memory back.
     pub fn unload(&mut self) {
         if self.proc.take().is_some() {
             log!("model unloaded");
         }
         self.info = None;
+        self.publish();
     }
 
     /// Starts a take, and the engine if need be. It loads while you speak.
@@ -440,6 +470,7 @@ impl Remote {
         if self.proc.is_none() {
             self.info = None;
             self.proc = Some(Proc::start(cpu)?);
+            self.publish();
         }
         let mut cfg = Box::new(cfg.clone());
         // The engine has no use for the providers' keys.
@@ -469,6 +500,7 @@ impl Remote {
     fn note(&mut self, e: &Event) {
         if let Event::Loaded(i) = e {
             self.info = Some(i.clone());
+            self.publish();
         }
     }
 
@@ -493,6 +525,7 @@ impl Remote {
             }
             self.proc = None;
             self.info = None;
+            self.publish();
             if !tries.again(on_gpu, lost.error) {
                 return Err(if loading { Error::Load(lost.why) } else { Error::Run(lost.why) });
             }
@@ -564,9 +597,29 @@ impl Remote {
     }
 }
 
+impl Drop for Remote {
+    fn drop(&mut self) {
+        self.proc = None;
+        self.publish();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panel_hears_of_the_selected_model() {
+        select("a".into());
+        assert_eq!(selected_state(), ModelState::Unloaded);
+        ENGINES.lock().unwrap().extend([("b".into(), true), ("a".into(), false)]);
+        assert_eq!(selected_state(), ModelState::Loading);
+        select("b".into());
+        assert_eq!(selected_state(), ModelState::Loaded);
+        drop(Remote::new("b".into()));
+        assert_eq!(selected_state(), ModelState::Unloaded);
+        ENGINES.lock().unwrap().clear();
+    }
 
     #[test]
     fn frames_round_trip() {
