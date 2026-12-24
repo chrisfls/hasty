@@ -94,7 +94,7 @@ pub fn stand_ins() -> Vec<(super::Combo, Slot)> {
     let near = |h: Hotkey| super::parse(&our_name(Hotkey { modifiers: either_side(h.modifiers), ..h })).ok();
     with(|w| {
         let all = w.takes.iter().map(|&(h, a)| (h, Slot::Action(a))).chain(w.cancel.map(|h| (h, Slot::Cancel)));
-        all.filter(|(h, _)| goes_quiet(h)).filter_map(|(h, s)| Some((near(h)?, s))).collect()
+        all.filter(|(h, _)| goes_quiet(h) && !h.modifiers.contains(Modifiers::FN)).filter_map(|(h, s)| Some((near(h)?, s))).collect()
     })
 }
 

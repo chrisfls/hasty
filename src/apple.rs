@@ -64,13 +64,12 @@ pub fn problem() -> Option<String> {
     at.and_then(|_| advice(&state))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 
     /// Goes through the real helper. Without Apple Intelligence on, it has to
     /// say so instead.
-    #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "needs the helper, which build.rs only makes with the macOS 26 SDK"]
     fn answers_or_says_why_not() {

@@ -90,7 +90,8 @@ hasty uses them in place.
 
 The post-process hotkey sends the transcript through a prompt to a provider:
 a command that reads the prompt on stdin (`claude -p`, `codex exec -`,
-`gemini`, any script) or an OpenAI-compatible or Anthropic API.
+`gemini`, any script), an OpenAI-compatible or Anthropic API, or, on Macs
+with Apple Silicon, Apple Intelligence (`--kind apple`, no key or model).
 
 ```sh
 hasty provider list
@@ -110,7 +111,7 @@ hasty prompt use terse
 ```
 
 `${output}` in a prompt becomes the transcript. A prompt without it works only
-with `structured_output` or a command that reads `HASTY_TRANSCRIPT`; anything
+with `structured_output`, Apple Intelligence or a command that reads `HASTY_TRANSCRIPT`; anything
 else never sees the transcript. Write API keys as `%ENV_VAR%` so the key stays out of the
 file.
 
@@ -150,9 +151,10 @@ Pages: `general`, `models`, `advanced`, `post`, `history`, `debug`, `about`,
    `direct`. Apps running as administrator refuse pastes from a normal app.
 4. Wrong language: set `transcription.language`, or list
    `transcription.spoken_languages` and keep `language = "auto"`.
-5. The hotkey does nothing: on Windows, `hasty diagnose` listens for a few seconds while
+5. The hotkey does nothing: `hasty diagnose` listens for a few seconds while
    you press keys, and says whether key events reach hasty (an elevated
-   window, security software or a remote session can hide them).
+   window, security software, a remote session or, on macOS, Secure Input can
+   hide them). On Linux it needs access to `/dev/input`.
 6. Slow: `hasty devices`, then set `engine.gpu_device`; `hasty -f some.wav`
    shows the real-time factor.
 

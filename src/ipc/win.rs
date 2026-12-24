@@ -83,3 +83,26 @@ pub fn model_state() -> Option<ModelState> {
 pub fn running() -> bool {
     unsafe { FindWindowExW(Some(HWND_MESSAGE), None, w!("hasty-ipc"), None).is_ok_and(|h| !h.is_invalid()) }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "talks to a hasty that is running instead"]
+    fn says_where_the_model_is() {
+        assert_eq!(model_state(), None);
+        std::thread::spawn(|| unsafe {
+            listen(std::sync::mpsc::channel().0);
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                DispatchMessageW(&msg);
+            }
+        });
+        let began = std::time::Instant::now();
+        while !running() && began.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(model_state(), Some(ModelState::Unloaded));
+    }
+}

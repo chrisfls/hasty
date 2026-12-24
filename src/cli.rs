@@ -1149,6 +1149,7 @@ Settings
   hasty config [show] | path | edit | list [prefix] [--json]
   hasty config get <key> | set <key> <value> | choices <key> | reset [<key>] [--yes]
   hasty provider list | show | models | add | set | remove | use <name> | off | test [text]
+      add <name> --kind apple              Apple Intelligence, on Macs with Apple Silicon
       add <name> --kind openai --base-url <url> --model-id <m> --api-key '%OPENAI_API_KEY%' [--structured]
       add <name> -- <command and args>       the prompt goes to its stdin
   hasty prompt list | show | add <name> <text> | set <name> <text> | rename | remove | use <name>

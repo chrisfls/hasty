@@ -29,10 +29,19 @@ jobs:
           sudo apt-get install -y cmake g++ libasound2-dev libvulkan-dev glslc spirv-headers libx11-dev libxkbcommon-dev
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@v2
+      - name: The macOS 26 SDK, for Apple Intelligence
+        if: runner.os == 'macOS'
+        run: echo "DEVELOPER_DIR=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)/Contents/Developer" >> "$GITHUB_ENV"
       - run: cargo test
+      - name: Apple Intelligence answers, or says why not
+        if: runner.os == 'macOS'
+        run: cargo test answers_or_says_why_not -- --ignored
       - name: Shortcuts that cannot be registered, with a real key press (Windows)
         if: runner.os == 'Windows'
         run: cargo test hears_the_keyboard -- --ignored
+      - name: The panel asks the running hasty (Windows)
+        if: runner.os == 'Windows'
+        run: cargo test says_where_the_model_is -- --ignored
       - name: Shortcuts that cannot be registered, with a virtual keyboard (Linux)
         if: runner.os == 'Linux'
         run: |
