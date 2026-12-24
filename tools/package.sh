@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds hasty and packs the Linux or macOS release tarball into dist/:
 # hasty-v<version>-<os>-<arch>.tar.gz with bin/hasty and share/hasty/ (the
-# VAD model, and on Macs the Apple Intelligence program), to unpack into a prefix such as ~/.local, plus its .sha256.
+# VAD model, and on Macs the Apple Intelligence program), to unpack into a
+# prefix such as ~/.local, plus its .sha256.
 set -eu
 cd "$(dirname "$0")/.."
 command -v cargo >/dev/null || PATH="$HOME/.cargo/bin:$PATH"

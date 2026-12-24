@@ -12,19 +12,20 @@ use crate::worker::Msg;
 
 #[cfg(windows)]
 mod win;
-/// Asks the running hasty which program had Secure Input on.
-#[cfg(not(target_os = "macos"))]
-pub fn secure_holder() -> Option<String> {
-    None
-}
-#[cfg(target_os = "macos")]
-pub use unix::secure_holder;
 #[cfg(windows)]
 pub use win::{listen, model_state, running, send};
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
 pub use unix::{listen, model_state, running, send};
+#[cfg(target_os = "macos")]
+pub use unix::secure_holder;
+
+/// Only macOS has Secure Input.
+#[cfg(not(target_os = "macos"))]
+pub fn secure_holder() -> Option<String> {
+    None
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
