@@ -5,6 +5,7 @@
 //! watched for, and goes quiet. Meanwhile hasty registers those with either
 //! side (hotkey/unix.rs), and says which program it is, as Handy does.
 
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Handy's page on what to do about it.
@@ -12,6 +13,14 @@ pub const HELP: &str = "https://handy.computer/docs/troubleshooting#shortcuts-st
 
 /// A password field has it for a moment. This long is worth a word.
 const LASTING: Duration = Duration::from_secs(3);
+
+/// Who had it when this process first saw it on. The tray sees it from the
+/// start; the panel, once it is open, is itself the program in front.
+static SEEN: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn seen() -> Option<String> {
+    SEEN.lock().unwrap().clone()
+}
 
 /// Follows Secure Input; `look` about once a second.
 #[derive(Default)]
@@ -25,9 +34,11 @@ impl Watch {
     pub fn look(&mut self) {
         if !on() {
             *self = Self::default();
+            *SEEN.lock().unwrap() = None;
         } else if self.since.is_none() {
             self.since = Some(Instant::now());
-            self.holder = holder().map(|h| h.1);
+            self.holder = holder().map(|h| h.1).or_else(crate::ipc::secure_holder);
+            *SEEN.lock().unwrap() = self.holder.clone();
         }
     }
 

@@ -12,6 +12,13 @@ use crate::worker::Msg;
 
 #[cfg(windows)]
 mod win;
+/// Asks the running hasty which program had Secure Input on.
+#[cfg(not(target_os = "macos"))]
+pub fn secure_holder() -> Option<String> {
+    None
+}
+#[cfg(target_os = "macos")]
+pub use unix::secure_holder;
 #[cfg(windows)]
 pub use win::{listen, model_state, running, send};
 #[cfg(unix)]
@@ -34,9 +41,12 @@ pub enum Command {
     Suspend = 7,
     Resume = 8,
     ToggleTranslate = 9,
-    /// From the settings panel: where the selected model is. The one command
-    /// with an answer; see `model_state`.
+    /// From the settings panel: where the selected model is. It has an
+    /// answer; see `model_state`.
     ModelState = 10,
+    /// The same, on macOS: which program had Secure Input on. See
+    /// `secure_holder`.
+    SecureHolder = 11,
 }
 
 /// Whether the selected model is in memory. No value is 1, which hasty 0.2.0
@@ -68,6 +78,7 @@ impl Command {
             8 => Command::Resume,
             9 => Command::ToggleTranslate,
             10 => Command::ModelState,
+            11 => Command::SecureHolder,
             _ => return None,
         })
     }
@@ -81,7 +92,7 @@ impl Command {
             Command::Cancel => "--cancel",
             Command::Settings => "settings",
             Command::Quit => "--quit",
-            Command::PanelClosed | Command::Suspend | Command::Resume | Command::ModelState => "",
+            Command::PanelClosed | Command::Suspend | Command::Resume | Command::ModelState | Command::SecureHolder => "",
         }
     }
 }
@@ -106,7 +117,7 @@ pub fn dispatch(c: Command) {
         Command::Suspend => crate::tray::post(crate::tray::Main::Suspend(true)),
         Command::Resume => crate::tray::post(crate::tray::Main::Suspend(false)),
         // The listener answered it.
-        Command::ModelState => {}
+        Command::ModelState | Command::SecureHolder => {}
     }
 }
 
