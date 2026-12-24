@@ -36,8 +36,8 @@ jobs:
       - name: Apple Intelligence answers, or says why not
         if: runner.os == 'macOS'
         run: cargo test answers_or_says_why_not -- --ignored
-      - name: Shortcuts that cannot be registered, with a real key press (Windows)
-        if: runner.os == 'Windows'
+      - name: Shortcuts that cannot be registered, with a real key press (Windows, macOS)
+        if: runner.os != 'Linux'
         run: cargo test hears_the_keyboard -- --ignored
       - name: The panel asks the running hasty (Windows)
         if: runner.os == 'Windows'

@@ -83,15 +83,22 @@ mod imp {
             let pid: Option<Retained<AnyObject>> = msg_send![&*session, objectForKey: &*key];
             msg_send![&*pid?, intValue]
         };
+        // It names whatever is in front now and then, such as the panel, and
+        // hasty never turns it on.
+        let path = program(pid);
+        if path.is_some() && path == program(std::process::id() as i32) {
+            return None;
+        }
         let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid).and_then(|a| a.localizedName());
-        Some((pid, app.map(|n| n.to_string()).or_else(|| program(pid))?))
+        Some((pid, app.map(|n| n.to_string()).or_else(|| Some(path?.rsplit('/').next()?.to_string()))?))
     }
 
+    /// Its executable.
     fn program(pid: i32) -> Option<String> {
         let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
         let n = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
         path.truncate(usize::try_from(n).ok().filter(|n| *n > 0)?);
-        String::from_utf8_lossy(&path).rsplit('/').next().map(String::from)
+        Some(String::from_utf8_lossy(&path).into_owned())
     }
 }
 

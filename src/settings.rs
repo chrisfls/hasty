@@ -609,12 +609,13 @@ impl App {
             .inner_margin(Margin::same(10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.with_layout(ui::trail(Align::Center), |ui| {
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), ui::trail(Align::Center), |ui| {
                     self.secure_closed = ui::icon_button(ui, icons::CLOSE, tr("Dismiss")).clicked();
                     if ui.link(tr("How to fix")).clicked() {
                         crate::update::open_url(crate::secure_input::HELP);
                     }
                     ui::column(ui, |ui| {
+                        ui.add_space(5.0);
                         let r = ui::wrapped(ui, RichText::new(&text).medium().color(ui::ink(ui, WARNING)), false);
                         ui.ctx().accesskit_node_builder(r.id, |n| n.set_live(egui::accesskit::Live::Polite));
                     });

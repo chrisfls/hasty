@@ -37,7 +37,25 @@ fn with<T>(f: impl FnOnce(&mut Watch) -> T) -> T {
 /// A shortcut in hasty's names or Handy's.
 pub fn parse(s: &str) -> Result<Hotkey, String> {
     let names: Vec<String> = s.to_lowercase().split('+').map(|k| their_name(k.trim())).collect();
-    names.join("+").parse().map_err(|e| format!("'{s}': {e}"))
+    let h: Hotkey = names.join("+").parse().map_err(|e| format!("'{s}': {e}"))?;
+    Ok(if brings_fn(h.key) { Hotkey { modifiers: h.modifiers | Modifiers::FN, ..h } } else { h })
+}
+
+/// Whether macOS reports `fn` with this key though nobody holds it, as it
+/// does for the function and navigation keys.
+fn brings_fn(key: Option<Key>) -> bool {
+    use Key::*;
+    let of_macos = matches!(
+        key,
+        Some(F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 | F9 | F10 | F11 | F12 | F13 | F14 | F15 | F16 | F17 | F18 | F19)
+            | Some(LeftArrow | RightArrow | UpArrow | DownArrow | Home | End | PageUp | PageDown | ForwardDelete | Insert)
+    );
+    cfg!(target_os = "macos") && of_macos
+}
+
+/// `h` without the `fn` that its key brings along.
+fn without_its_fn(h: Hotkey) -> Hotkey {
+    if brings_fn(h.key) { Hotkey { modifiers: h.modifiers & !Modifiers::FN, ..h } } else { h }
 }
 
 /// Handy's library calls Backspace "delete", as Macs do.
@@ -61,6 +79,7 @@ fn their_name(k: &str) -> String {
 
 /// The config's spelling of what the watcher saw.
 fn our_name(h: Hotkey) -> String {
+    let h = without_its_fn(h);
     let (mods, key) = match h.key {
         None => return h.to_handy_string(),
         Some(k) => (Hotkey { key: None, ..h }.to_handy_string(), k),
@@ -94,7 +113,7 @@ pub fn stand_ins() -> Vec<(super::Combo, Slot)> {
     let near = |h: Hotkey| super::parse(&our_name(Hotkey { modifiers: either_side(h.modifiers), ..h })).ok();
     with(|w| {
         let all = w.takes.iter().map(|&(h, a)| (h, Slot::Action(a))).chain(w.cancel.map(|h| (h, Slot::Cancel)));
-        all.filter(|(h, _)| goes_quiet(h) && !h.modifiers.contains(Modifiers::FN)).filter_map(|(h, s)| Some((near(h)?, s))).collect()
+        all.map(|(h, s)| (without_its_fn(h), s)).filter(|(h, _)| goes_quiet(h) && !h.modifiers.contains(Modifiers::FN)).filter_map(|(h, s)| Some((near(h)?, s))).collect()
     })
 }
 
@@ -287,7 +306,7 @@ fn capture(held: &mut Modifiers, e: &Raw) -> Option<Hotkey> {
         }
         (Some(_), true) => {
             *held = Modifiers::empty();
-            let h = e.as_hotkey().ok()?;
+            let h = without_its_fn(e.as_hotkey().ok()?);
             let key = our_name(Hotkey { modifiers: Modifiers::empty(), ..h });
             if h.modifiers.contains(Modifiers::FN) || super::parse(&key).is_err() {
                 return Some(h);
@@ -358,6 +377,25 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert!(got[0].1 == Slot::Action(Action::Transcribe) && got[0].0.mods == ALT | SHIFT && got[0].0.vk == plain("e").unwrap().vk);
         assert!(got[1].1 == Slot::Cancel && got[1].0 == plain("ctrl+escape").unwrap());
+        set(vec![(parse("alt_right+f5").unwrap(), Action::Transcribe)], None);
+        assert!(stand_ins()[0].0 == plain("alt+f5").unwrap());
+        set(Vec::new(), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn function_keys_bring_fn() {
+        // As the event tap gives them.
+        let f19 = ev(Modifiers::OPT_RIGHT | Modifiers::FN, Some(Key::F19), true);
+        let now = [(parse("option_right+f19").unwrap(), Slot::Action(Action::Transcribe))];
+        let (mut down, mut got) = (Vec::new(), Vec::new());
+        on_key(&f19, &now, &mut down, false, |_, p| got.push(p));
+        assert_eq!(got, [true]);
+        assert_eq!(parse("fn+option_right+f19").unwrap(), now[0].0);
+        assert_eq!(our_name(now[0].0), "option_right+f19");
+        // An ordinary one is the window's, and is registered.
+        assert!(capture(&mut Modifiers::empty(), &ev(Modifiers::FN, Some(Key::F5), true)).is_none());
+        assert_eq!(capture(&mut Modifiers::empty(), &ev(Modifiers::FN, Some(Key::Space), true)).map(our_name).as_deref(), Some("fn+space"));
     }
 
     #[test]
@@ -372,8 +410,8 @@ mod tests {
     }
 
     /// Presses the right Ctrl for real and hears it. Linux needs access to
-    /// /dev/input and /dev/uinput, so CI runs it as root.
-    #[cfg(any(windows, target_os = "linux"))]
+    /// /dev/input and /dev/uinput, so CI runs it as root, and macOS the
+    /// Accessibility permission.
     #[test]
     #[ignore = "presses a real key"]
     fn hears_the_keyboard() {
@@ -399,6 +437,14 @@ mod tests {
         sync(false);
         std::thread::sleep(Duration::from_secs(1));
         assert!(with(|w| w.running.is_none()));
+    }
+
+    #[cfg(target_os = "macos")]
+    fn keyboard() -> impl FnMut(bool) {
+        use enigo::{Direction, Enigo, Keyboard, Settings};
+        let mut e = Enigo::new(&Settings::default()).unwrap();
+        // kVK_RightControl
+        move |down| e.raw(62, if down { Direction::Press } else { Direction::Release }).unwrap()
     }
 
     #[cfg(target_os = "linux")]
