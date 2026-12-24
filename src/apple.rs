@@ -73,10 +73,12 @@ mod tests {
     #[test]
     #[ignore = "needs the helper, which build.rs only makes with the macOS 26 SDK"]
     fn answers_or_says_why_not() {
-        // The test program is in target/<profile>/deps.
+        // The test program is somewhere under target/<profile>, by the
+        // version of cargo, and the helper right in it.
         let dir = crate::engine::exe_dir();
         let name = "apple-intelligence";
-        let _ = std::fs::copy(dir.join("..").join(name), dir.join(name));
+        let built = dir.ancestors().skip(1).map(|d| d.join(name)).find(|p| p.is_file()).expect("the helper");
+        std::fs::copy(built, dir.join(name)).unwrap();
         let until = Instant::now() + Duration::from_secs(60);
         let state = run(&["check"], "", until).unwrap();
         let r = ask("Fix the spelling. Reply with the text only.", "helo wrld", until);
