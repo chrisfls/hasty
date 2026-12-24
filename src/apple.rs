@@ -19,7 +19,21 @@ fn helper() -> Option<PathBuf> {
     [dir.join(name), dir.join("../share/hasty").join(name)].into_iter().find(|p| OFFERED && p.is_file())
 }
 
+/// Whether this macOS has the framework. On one without it the helper would
+/// crash each time.
+#[cfg(target_os = "macos")]
+fn has_framework() -> bool {
+    objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion().majorVersion >= 26
+}
+#[cfg(not(target_os = "macos"))]
+fn has_framework() -> bool {
+    false
+}
+
 fn run(args: &[&str], stdin: &str, until: Instant) -> Result<String, String> {
+    if !has_framework() {
+        return Err("not_eligible".into());
+    }
     let helper = helper().ok_or("this hasty has no Apple Intelligence program")?;
     let argv: Vec<String> = std::iter::once(helper.to_string_lossy().into_owned()).chain(args.iter().map(|a| a.to_string())).collect();
     exec(&argv, stdin, "", until)
@@ -68,8 +82,8 @@ pub fn problem() -> Option<String> {
 mod tests {
     use super::*;
 
-    /// Goes through the real helper. Without Apple Intelligence on, it has to
-    /// say so instead.
+    /// Goes through the real helper. Without Apple Intelligence on, or before
+    /// macOS 26, it has to say so instead.
     #[test]
     #[ignore = "needs the helper, which build.rs only makes with the macOS 26 SDK"]
     fn answers_or_says_why_not() {
@@ -80,9 +94,10 @@ mod tests {
         let built = dir.ancestors().skip(1).map(|d| d.join(name)).find(|p| p.is_file()).expect("the helper");
         std::fs::copy(built, dir.join(name)).unwrap();
         let until = Instant::now() + Duration::from_secs(60);
-        let state = run(&["check"], "", until).unwrap();
+        let state = run(&["check"], "", until).unwrap_or_else(|e| e);
         let r = ask("Fix the spelling. Reply with the text only.", "helo wrld", until);
         eprintln!("{}: {r:?}", state.trim());
+        assert!(["available", "not_enabled", "not_ready", "not_eligible", "unavailable"].contains(&state.trim()), "{state}");
         match advice(state.trim()) {
             Some(a) => assert_eq!(r, Err(a)),
             None => assert!(r.unwrap().to_lowercase().contains("hello")),
