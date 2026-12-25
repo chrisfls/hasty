@@ -666,16 +666,6 @@ pub fn path_label(ui: &mut egui::Ui, path: &std::path::Path) -> egui::Response {
     ui.add(egui::Label::new(RichText::new(shown).font(font).color(weak(ui))).selectable(false)).on_hover_text(full)
 }
 
-/// Section title inside a page (not a card).
-pub fn section(ui: &mut egui::Ui, title: impl Txt) {
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.add_space(4.0);
-        ui.label(RichText::new(title.txt().to_uppercase()).small().medium().color(weak(ui)));
-    });
-    ui.add_space(2.0);
-}
-
 /// "ctrl+shift+space" → "Ctrl + Shift + Space".
 pub fn pretty_keys(s: &str) -> String {
     s.split('+')

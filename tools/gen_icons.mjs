@@ -12,6 +12,7 @@ const ICONS = {
   CLOSE: "x", EYE: "eye", EYE_OFF: "eye-off", COPY: "copy", CHECK: "check", CHEVRON_DOWN: "chevron-down",
   PLUS: "plus", TRASH: "trash-2", STAR: "star", FOLDER: "folder-open", AUDIO: "file-audio", WARNING: "triangle-alert",
   CLOUD: "cloud", TERMINAL: "terminal", ASTERISK: "asterisk",
+  SEARCH: "search", ARROW_DOWN: "arrow-down", LANGUAGES: "languages", LIVE: "radio",
 };
 
 const round = (n) => Math.round(n * 100) / 100;

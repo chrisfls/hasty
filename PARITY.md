@@ -27,7 +27,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | Show tray icon | `app.show_tray_icon` | ✅ | |
 | App language | `app.language` | ✅ | Handy's 29 languages; Arabic and Hebrew lay out right to left |
 | Theme (system / light / dark) | `app.theme` | ✅ | |
-| Update checks | `app.update_checks` | 🟡 | Daily, as a notice. hasty does not install the update; run the installer again |
+| Update checks | `app.update_checks`, `hasty update --install` | ✅ | Daily, and when the panel opens. "Update available" in the panel installs it and restarts hasty. A portable copy and a build of your own open the release page instead; Handy says the same of a portable one |
 | What's new after an update | `app.show_whats_new` | ✅ | |
 
 ## Sound and microphone
@@ -103,10 +103,10 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 |---|---|---|---|
 | History limit | `history.limit` | ✅ | |
 | Recording retention | `history.keep_recordings` | ✅ | Handy's "Never" is `forever`; hasty adds `never`, which saves no recordings and shows in the panel only when `config.toml` has it |
-| Copy, delete, play, open folder | panel, `hasty history` | ✅ | |
+| Copy, delete, play, open folder | panel, `hasty history` | ✅ | The player has a bar to drag, as in Handy. A post-processed entry also shows what you said |
 | Star an entry so it is never pruned | panel, `hasty history star` | ✅ | |
 | Retry a transcription | panel, `hasty history retry` | ✅ | Also of a dictation that failed, came out empty or was cut short by a crash: the recording is saved before the engine gets it |
-| Transcribe audio files | panel, `hasty transcribe`, `hasty -f` | ✅ | wav, mp3, flac, ogg, opus, m4a |
+| Transcribe audio files | panel, `hasty transcribe`, `hasty -f` | ✅ | wav, mp3, flac, ogg, opus, m4a, and the sound of m4v, mov and mp4. The panel shows how far each is, and goes on after you close it |
 
 ## Advanced, debug and about
 
@@ -119,11 +119,11 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | Live log viewer | panel, `hasty log -f` | ✅ | |
 | Keyboard diagnostic | panel, `hasty diagnose` | 🟡 | Windows only; Handy shows it on macOS only. On Linux and macOS hasty registers its shortcuts with the system, with no hook to check |
 | Experimental features toggle | `app.experimental` | ✅ | |
-| Onboarding, and its preview | `app.onboarded`, `hasty settings welcome` | 🟡 | Suggests the system's languages, as in Handy. On macOS it does not walk you through the microphone and Accessibility permissions |
+| Onboarding, and its preview | `app.onboarded`, `hasty settings welcome` | ✅ | Suggests the system's languages and asks for the permissions the system withholds, as in Handy |
 | Portable mode | a `portable` file next to the executable | ✅ | Settings, history and models go in a `Data` folder beside it |
 | Transcription hook | `<data dir>/hooks/transcription` | ✅ | Gets the transcript on stdin and prints the text to paste |
 | What's new preview | Debug page | ✅ | |
-| Version and update check | About page, `hasty version --check` | ✅ | |
+| Version and update check | under every page, About page, `hasty version --check` | ✅ | The line under every page also has the model in use, as in Handy, but not whether it is loaded |
 | Donate link | — | ➖ | Points at Handy's donations, which are not hasty's to collect |
 
 ## Command line

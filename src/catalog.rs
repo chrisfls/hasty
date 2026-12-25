@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -700,6 +700,8 @@ pub struct Download {
     cancelled: Arc<Mutex<bool>>,
     part: PathBuf,
     pub total: u64,
+    /// When it started, and the bytes an earlier attempt had left.
+    began: (std::time::Instant, u64),
 }
 
 impl Download {
@@ -711,8 +713,9 @@ impl Download {
             status: Arc::new(Mutex::new(Status::Downloading)),
             child: Arc::new(Mutex::new(None)),
             cancelled: Arc::new(Mutex::new(false)),
-            part: part.clone(),
             total: e.size,
+            began: (std::time::Instant::now(), std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0)),
+            part: part.clone(),
         };
         let (status, child, cancelled) = (d.status.clone(), d.child.clone(), d.cancelled.clone());
         let e = e.clone();
@@ -739,7 +742,6 @@ impl Download {
                 }
             }
             if *cancelled.lock().unwrap() {
-                let _ = std::fs::remove_file(&part);
                 return;
             }
             if !ok {
@@ -774,11 +776,30 @@ impl Download {
         std::fs::metadata(&self.part).map(|m| m.len()).unwrap_or(0)
     }
 
-    pub fn cancel(&self) {
+    pub fn percent(&self) -> u64 {
+        if self.total > 0 { (self.received() * 100 / self.total).min(100) } else { 0 }
+    }
+
+    /// The seconds left at the speed so far, once that says something.
+    pub fn left(&self) -> Option<f32> {
+        let secs = self.began.0.elapsed().as_secs_f32();
+        let got = self.received();
+        let speed = got.saturating_sub(self.began.1) as f32 / secs;
+        (secs > 3.0 && speed > 0.0 && self.total > got).then(|| (self.total - got) as f32 / speed)
+    }
+
+    /// Stops it and keeps what came, for the next start to go on from.
+    pub fn pause(&self) {
         *self.cancelled.lock().unwrap() = true;
         if let Some(c) = self.child.lock().unwrap().as_mut() {
             let _ = c.kill();
+            let _ = c.wait();
         }
+    }
+
+    pub fn cancel(&self) {
+        self.pause();
+        let _ = std::fs::remove_file(&self.part);
     }
 }
 
@@ -814,7 +835,7 @@ fn run_curl(url: &str, part: &PathBuf, slot: &Arc<Mutex<Option<Child>>>) -> Resu
     }
 }
 
-fn sha256_file(p: &PathBuf) -> Result<String, String> {
+pub fn sha256_file(p: &Path) -> Result<String, String> {
     let mut f = std::fs::File::open(p).map_err(|e| e.to_string())?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];

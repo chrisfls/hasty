@@ -3,7 +3,7 @@
 //! terminal or an agent. `hasty help` lists them.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, Seek, SeekFrom};
+use std::io::{BufRead, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -167,6 +167,7 @@ fn dispatch(a: &Args) -> Result<i32, String> {
             }
             Ok(0)
         }
+        "update" if a.flag("--install") => install_update(a.flag("--force")).map(|_| 0),
         "update" => check_update().map(|_| 0),
         "transcribe" => transcribe(a, Path::new(a.need(1, "the audio file")?), false),
         "models" => models(a),
@@ -257,9 +258,22 @@ fn remote(c: ipc::Command) -> Result<i32, String> {
 
 fn check_update() -> Result<(), String> {
     match update::check()? {
-        Some(r) => println!("hasty {} is out: {}", r.version, r.url),
+        Some(r) => println!("hasty {} is out: {}\n`hasty update --install` installs it", r.version, r.url),
         None => println!("hasty {} is the newest release", env!("CARGO_PKG_VERSION")),
     }
+    Ok(())
+}
+
+/// `--force` installs the newest release over the same or a newer version.
+fn install_update(force: bool) -> Result<(), String> {
+    let r = if force { Some(update::latest()?) } else { update::check()? };
+    let Some(r) = r else {
+        println!("hasty {} is the newest release", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    };
+    update::install(&r, &|p| eprint!("\rdownloading hasty {} {p:>3}%", r.version))?;
+    eprintln!();
+    println!("installed hasty {}", r.version);
     Ok(())
 }
 
@@ -741,10 +755,22 @@ fn history_cmd(a: &Args) -> Result<i32, String> {
             println!("deleted the entry from {t}");
         }
         "retry" => {
-            let e = pick(index(2)?)?;
-            let text = history::retry(&Config::load()?, e)?;
-            history::set_text(&e.time, &text);
-            println!("{text}");
+            // The settings panel names the entry by its time and reads the
+            // progress. It may close first, so nobody reading is no error.
+            let e = match a.pos(2) {
+                Some(t) if t.contains(':') => entries.iter().find(|e| e.time == t).ok_or_else(|| format!("no entry from {t}"))?,
+                _ => pick(index(2)?)?,
+            };
+            let show = a.flag("--progress");
+            let (text, raw) = history::retry(&Config::load()?, e, &mut |percent| {
+                if show {
+                    let _ = writeln!(std::io::stderr(), "{}{percent}", history::PROGRESS);
+                }
+            })?;
+            history::set_text(&e.time, &text, raw);
+            if !show {
+                println!("{text}");
+            }
         }
         "clear" => {
             if !a.flag("--yes") && !a.flag("-y") {
@@ -1094,7 +1120,7 @@ Agents
   hasty skill install [--dir <dir>]          install the Claude Code skill (~/.claude/skills/hasty)
   hasty skill print
 
-  hasty version [--check] | update | help
+  hasty version [--check] | update [--install [--force]] | help
 ";
 
 #[cfg(test)]

@@ -299,20 +299,7 @@ fn on_menu(id: &str, tx: &Sender<Msg>) -> bool {
         "unload" => {
             let _ = tx.send(Msg::UnloadNow);
         }
-        "check_updates" => {
-            overlay::notice("Checking for updates...");
-            std::thread::spawn(|| match update::check() {
-                Ok(Some(r)) => {
-                    overlay::notice("Update available");
-                    update::open_url(&r.url);
-                }
-                Ok(None) => overlay::notice("Up to date"),
-                Err(e) => {
-                    log!("update check failed: {e}");
-                    overlay::notice("Update check failed");
-                }
-            });
-        }
+        "check_updates" => util::launch_settings_page(crate::settings::UPDATE),
         _ => {
             if let Some(m) = id.strip_prefix("model:") {
                 let m = m.to_string();

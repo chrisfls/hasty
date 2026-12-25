@@ -2,7 +2,7 @@
 //! microphone privacy switch.
 
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
@@ -28,9 +28,14 @@ pub fn attach_console() {
 pub fn single_instance_named(name: &str) -> bool {
     let wide: Vec<u16> = format!("Local\\{name}").encode_utf16().chain([0]).collect();
     unsafe {
-        let h = CreateMutexW(None, true, PCWSTR(wide.as_ptr()));
-        // The handle stays open for the process lifetime on purpose.
-        h.is_ok() && GetLastError() != ERROR_ALREADY_EXISTS
+        let Ok(h) = CreateMutexW(None, true, PCWSTR(wide.as_ptr())) else { return false };
+        // The handle stays open for the process lifetime on purpose. One to
+        // another process's mutex would keep that alive after it ends.
+        let got = GetLastError() != ERROR_ALREADY_EXISTS;
+        if !got {
+            let _ = CloseHandle(h);
+        }
+        got
     }
 }
 
@@ -90,11 +95,21 @@ pub fn microphone_allowed() -> bool {
     !(denied(BASE) || denied(&format!("{BASE}\\NonPackaged")))
 }
 
+/// Windows has no prompt for desktop apps, only its settings page.
+pub fn microphone_can_ask() -> bool {
+    false
+}
+
 /// Opens Windows' microphone privacy page.
-pub fn open_microphone_settings() {
+pub fn ask_microphone() {
     crate::update::open_url("ms-settings:privacy-microphone");
 }
 
+pub fn accessibility_allowed() -> bool {
+    true
+}
+
+pub fn ask_accessibility() {}
 
 /// The real stdout, for the engine's frames; from here on whatever native
 /// code prints goes to stderr. Native code writes through the C runtime's

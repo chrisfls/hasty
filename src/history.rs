@@ -137,49 +137,50 @@ fn lock() -> Option<std::fs::File> {
     Some(f)
 }
 
-/// Replaces the text of the entry stamped `time`.
-pub fn set_text(time: &str, text: &str) {
+/// Starts each progress line of `hasty history retry --progress`.
+pub const PROGRESS: &str = "progress ";
+
+/// Gives the entry stamped `time` a new text, and the transcript it was made
+/// from when post-processing changed it.
+pub fn set_text(time: &str, text: &str, raw: Option<String>) {
     edit(|e| {
         if let Some(x) = e.iter_mut().find(|x| x.time == time) {
             x.text = text.to_string();
-            x.raw = None;
+            x.raw = raw;
         }
     });
 }
 
 /// Transcribes the saved recording of `e` again, and translates or
-/// post-processes it when the dictation was.
-pub fn retry(cfg: &Config, e: &Entry) -> Result<String, String> {
+/// post-processes it when the dictation was. Returns the text and, when
+/// post-processing changed it, the transcript. `on` gets the percent done.
+pub fn retry(cfg: &Config, e: &Entry, on: &mut dyn FnMut(u8)) -> Result<(String, Option<String>), String> {
     let wav = recording(&e.time).ok_or("that entry has no saved recording (history.keep_recordings)")?;
-    let text = transcribe_file(&wav, e.translate)?;
+    let take = if e.translate { cfg.translating() } else { cfg.clone() };
+    if take.engine.model.is_empty() || !take.model_path().exists() {
+        return Err("no model selected, or its file is gone".into());
+    }
+    let pcm = crate::decode::read(&wav)?;
+    let mut engine = crate::remote::Remote::new(take.model_path());
+    engine.begin(&take, false)?;
+    engine.feed(pcm.clone());
+    let out = engine.finish(&take, &pcm, &|| false, &mut |ev| {
+        if let crate::remote::Event::Decoded(n) = ev {
+            on((n * 100 / pcm.len().max(1)).min(99) as u8);
+        }
+    });
+    let text = out.map_err(|e| e.to_string())?.text;
+    if e.file.is_some() && cfg.history.keep_recordings == "never" {
+        remove_wav(&e.time);
+    }
     if e.post && cfg.post_process.enabled {
         // A provider that fails leaves the transcript, as after a dictation.
-        return Ok(crate::postprocess::run(cfg, &text).unwrap_or(text));
+        if let Ok(p) = crate::postprocess::run(cfg, &text) {
+            let raw = (p != text).then_some(text);
+            return Ok((p, raw));
+        }
     }
-    Ok(text)
-}
-
-/// Transcribes a .wav with the current settings in a child `hasty transcribe`,
-/// so the settings panel never loads a model itself.
-pub fn transcribe_file(wav: &std::path::Path, translate: bool) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut cmd = std::process::Command::new(exe);
-    cmd.arg("transcribe").arg(wav);
-    if translate {
-        cmd.arg("--translate");
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let out = cmd.output().map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    } else {
-        let err = String::from_utf8_lossy(&out.stderr);
-        Err(err.lines().last().unwrap_or("transcription failed").to_string())
-    }
+    Ok((text, None))
 }
 
 fn starred_path() -> PathBuf {
@@ -236,16 +237,22 @@ pub fn begin(h: &History, pcm: &[f32], action: Action) -> Option<String> {
     if off(h) || h.keep_recordings == "never" || pcm.is_empty() {
         return None;
     }
-    // The time names the entry, so no two may share a second.
-    let taken = entries().into_iter().next().map(|e| e.time);
-    let mut time = crate::util::now_string();
-    while taken.as_ref() == Some(&time) {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        time = crate::util::now_string();
-    }
+    let time = free_time();
     save_wav(&time, pcm);
     add(h, dictation(&time, "", None, action));
     Some(time)
+}
+
+/// The time names an entry, so no two may share a second.
+fn free_time() -> String {
+    let taken = entries().into_iter().next().map(|e| e.time);
+    loop {
+        let time = crate::util::now_string();
+        if taken.as_ref() != Some(&time) {
+            return time;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 /// Gives the dictation begun as `time` its text, and the transcript it was
@@ -274,9 +281,13 @@ fn dictation(time: &str, text: &str, raw: Option<&String>, action: Action) -> En
     }
 }
 
-/// Adds the transcript of an audio file, which only you delete.
-pub fn push_file(h: &History, text: &str, name: &str) {
-    add(h, Entry { time: crate::util::now_string(), text: text.to_string(), file: Some(name.to_string()), ..Default::default() });
+/// Adds an audio file to transcribe, with a copy of its audio, and returns
+/// the time that names it. `retry` gives it its text. Only you delete it.
+pub fn begin_file(h: &History, pcm: &[f32], name: &str) -> String {
+    let time = free_time();
+    save_wav(&time, pcm);
+    add(h, Entry { time: time.clone(), file: Some(name.to_string()), ..Default::default() });
+    time
 }
 
 fn off(h: &History) -> bool {

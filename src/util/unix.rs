@@ -1,7 +1,7 @@
 //! Linux and macOS: local time, the single-instance lock, autostart (an XDG
 //! autostart entry on Linux, a LaunchAgent on macOS).
 
-use std::os::fd::IntoRawFd;
+use std::os::fd::{AsRawFd, IntoRawFd};
 use std::path::PathBuf;
 
 /// Local time as "YYYY-MM-DD HH:MM:SS".
@@ -33,8 +33,11 @@ pub fn single_instance_named(name: &str) -> bool {
     let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(format!("{name}.lock"))) else {
         return true;
     };
-    let fd = f.into_raw_fd();
-    unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) == 0 }
+    let got = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 };
+    if got {
+        let _ = f.into_raw_fd();
+    }
+    got
 }
 
 fn home() -> PathBuf {
@@ -90,15 +93,91 @@ pub fn set_autostart(on: bool) {
     }
 }
 
-/// macOS asks for the microphone itself on first use; Linux has no switch.
-pub fn microphone_allowed() -> bool {
-    true
+#[cfg(not(target_os = "macos"))]
+mod permissions {
+    /// Linux has no switch for either.
+    pub fn microphone_allowed() -> bool {
+        true
+    }
+
+    pub fn microphone_can_ask() -> bool {
+        false
+    }
+
+    pub fn ask_microphone() {}
+
+    pub fn accessibility_allowed() -> bool {
+        true
+    }
+
+    pub fn ask_accessibility() {}
 }
 
-pub fn open_microphone_settings() {
-    #[cfg(target_os = "macos")]
-    crate::update::open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone");
+/// What macOS lets this program do. A program that a terminal started has the
+/// terminal's permissions.
+#[cfg(target_os = "macos")]
+mod permissions {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        fn AXIsProcessTrusted() -> bool;
+        fn AXIsProcessTrustedWithOptions(options: *const AnyObject) -> bool;
+    }
+
+    #[link(name = "AVFoundation", kind = "framework")]
+    extern "C" {
+        static AVMediaTypeAudio: *const NSString;
+    }
+
+    const NOT_ASKED: isize = 0;
+    const ALLOWED: isize = 3;
+
+    fn microphone() -> isize {
+        unsafe { msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: AVMediaTypeAudio] }
+    }
+
+    pub fn microphone_allowed() -> bool {
+        microphone() == ALLOWED
+    }
+
+    /// macOS asks once; after a no, only its settings change it.
+    pub fn microphone_can_ask() -> bool {
+        microphone() == NOT_ASKED
+    }
+
+    pub fn ask_microphone() {
+        if !microphone_can_ask() {
+            return crate::update::open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone");
+        }
+        // Opening the microphone brings up the question.
+        std::thread::spawn(|| match crate::audio::open("", 0) {
+            Ok(mic) => {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                mic.stop();
+            }
+            Err(_) => crate::log!("cannot open the microphone to ask for it"),
+        });
+    }
+
+    pub fn accessibility_allowed() -> bool {
+        unsafe { AXIsProcessTrusted() }
+    }
+
+    /// Adds hasty to the list in System Settings and offers to open it.
+    pub fn ask_accessibility() {
+        let key = NSString::from_str("AXTrustedCheckOptionPrompt");
+        unsafe {
+            let yes: *mut AnyObject = msg_send![class!(NSNumber), numberWithBool: true];
+            let options: *mut AnyObject = msg_send![class!(NSDictionary), dictionaryWithObject: yes, forKey: &*key];
+            AXIsProcessTrustedWithOptions(options);
+        }
+    }
 }
+
+pub use permissions::*;
 
 /// The real stdout, for the engine's frames; from here on whatever native
 /// code prints goes to stderr.

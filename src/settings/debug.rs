@@ -8,7 +8,7 @@ use eframe::egui::{self, vec2, Align, Color32, RichText};
 use super::general::device_combo;
 use super::icons;
 use super::ui::{self, tr, trf, Weight, ACCENT, CTRL_W, DANGER, GOOD};
-use super::{App, Check, LogView};
+use super::{App, LogView};
 use crate::config::Config;
 use crate::{catalog, i18n, kbdiag, update, util};
 
@@ -334,13 +334,6 @@ impl App {
     }
 
     pub(super) fn page_about(&mut self, ui: &mut egui::Ui) {
-        if let Check::Running(rx) = &self.update {
-            match rx.try_recv() {
-                Ok(r) => self.update = Check::Done(r),
-                Err(_) => ui.ctx().request_repaint_after(Duration::from_millis(200)),
-            }
-        }
-        let mut check = false;
         ui::card(ui, "", |ui| {
             ui::row(ui, "Application Language", "Change the language of the hasty interface", |ui| {
                 let cur = self.cfg.app.language.clone();
@@ -365,37 +358,7 @@ impl App {
         });
         ui::card(ui, "", |ui| {
             ui::row(ui, "Version", "Current version of hasty", |ui| {
-                match &self.update {
-                    Check::Idle => {
-                        if ui.button(tr("Check for updates")).clicked() {
-                            check = true;
-                        }
-                    }
-                    Check::Running(_) => {
-                        ui.label(RichText::new(tr("Checking for updates...")).color(ui::weak(ui)));
-                        ui.add(egui::Spinner::new());
-                    }
-                    Check::Done(Ok(None)) => {
-                        if ui::icon_button(ui, icons::REFRESH, tr("Check for updates")).clicked() {
-                            check = true;
-                        }
-                        ui.label(RichText::new(format!("✔ {}", tr("Up to date"))).color(ui::ink(ui, GOOD)));
-                    }
-                    Check::Done(Ok(Some(r))) => {
-                        if ui::accent_button(ui, format!("{} v{}", tr("Update available"), r.version)).clicked() {
-                            update::open_url(&r.url);
-                        }
-                    }
-                    Check::Done(Err(e)) => {
-                        if ui.button(tr("Open GitHub Releases")).clicked() {
-                            update::open_url(&update::releases_url());
-                        }
-                        if ui::icon_button(ui, icons::REFRESH, tr("Check for updates")).clicked() {
-                            check = true;
-                        }
-                        ui.label(RichText::new(e).small().color(ui::ink(ui, DANGER))).on_hover_text(e.as_str());
-                    }
-                }
+                self.update_line(ui, false);
                 ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).monospace().medium());
             });
             ui::toggle(ui, "Show What's New", "Show release notes after hasty updates", &mut self.cfg.app.show_whats_new);
@@ -429,13 +392,6 @@ impl App {
             ui::wrapped(ui, tr("hasty is a small clone of Handy by CJ Pais: its model list, grades and wording come from there."), false);
             ui.add_space(10.0);
         });
-        if check {
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(update::check());
-            });
-            self.update = Check::Running(rx);
-        }
     }
 }
 
