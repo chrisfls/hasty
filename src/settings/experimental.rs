@@ -1,0 +1,35 @@
+//! Experimental: hasty's own features, kept out of the pages Handy has. In
+//! the sidebar while Experimental Features is on (Advanced).
+
+use eframe::egui;
+
+use super::ui::{self, tr, CTRL_W};
+use super::App;
+use crate::catalog;
+
+impl App {
+    pub(super) fn page_experimental(&mut self, ui: &mut egui::Ui) {
+        ui::card(ui, "", |ui| {
+            self.hotkey(ui, "translate", "Translate Shortcut", "Optional: Records like the transcribe shortcut, then pastes what you said in English.");
+            ui::row(ui, "Translation Model", "The model the translate shortcut uses. Default is the model you dictate with.", |ui| self.translate_model_combo(ui));
+        });
+    }
+
+    /// The installed models that translate.
+    fn translate_model_combo(&mut self, ui: &mut egui::Ui) {
+        let value = &mut self.cfg.engine.translate_model;
+        let shown = match catalog::selected(value) {
+            _ if value.is_empty() => tr("Default"),
+            Some(e) => e.name,
+            None => ui::short_model(value),
+        };
+        egui::ComboBox::from_id_salt("translate_model").selected_text(shown).width(CTRL_W).show_ui(ui, |ui| {
+            ui.selectable_value(value, String::new(), tr("Default"));
+            for e in self.catalog.iter().filter(|e| e.caps.translate && e.installed()) {
+                if ui.selectable_label(e.is_selected(value), &e.name).clicked() {
+                    *value = e.config_value();
+                }
+            }
+        });
+    }
+}

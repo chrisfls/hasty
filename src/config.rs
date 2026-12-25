@@ -24,6 +24,8 @@ pub struct Config {
 pub struct Hotkeys {
     pub transcribe: String,
     pub transcribe_post_process: String,
+    /// Pastes the speech in English ("" = off).
+    pub transcribe_translate: String,
     pub cancel: String,
     /// "hold_or_toggle" | "hold" | "toggle"
     pub mode: String,
@@ -55,6 +57,8 @@ pub struct Audio {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct EngineCfg {
     pub model: String,
+    /// The model of the translate shortcut ("" = `model`).
+    pub translate_model: String,
     /// "auto" | "gpu" | "cpu"
     pub accelerator: String,
     /// Substring of a device name or description ("" = automatic).
@@ -336,6 +340,16 @@ impl Config {
             .or(p.prompts.first())
             .map(|x| x.text.clone())
             .unwrap_or_else(|| "${output}".into())
+    }
+
+    /// The settings of a take that translates to English.
+    pub fn translating(&self) -> Config {
+        let mut c = self.clone();
+        c.transcription.translate_to_english = true;
+        if !c.engine.translate_model.is_empty() {
+            c.engine.model = c.engine.translate_model.clone();
+        }
+        c
     }
 
     pub fn model_path(&self) -> PathBuf {

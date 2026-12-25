@@ -1,5 +1,6 @@
 //! The one thread that records, transcribes and pastes. Owns the model.
 
+use std::borrow::Cow;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -135,15 +136,15 @@ pub fn run(mut cfg: Config, rx: Receiver<Msg>) {
             }
             Step::Finish => {
                 let a = active.take().unwrap();
-                finish(&cfg, &mut engine, &mut mic, a, None);
+                finish(&settings_for(&cfg, a.action), &mut engine, &mut mic, a, None);
                 crate::util::trim_freed_memory();
                 last_take = Instant::now();
                 drain_keys(&rx, &mut cfg, &mut engine);
             }
             Step::Start(action, at, latched) => {
-                active = start(&cfg, &mut engine, &mut mic, action, at, latched);
+                active = start(&settings_for(&cfg, action), &mut engine, &mut mic, action, at, latched);
                 crate::tray::set_busy(active.is_some());
-                if active.is_some() && engine.streams() {
+                if active.is_some() && action != Action::Translate && engine.streams() {
                     // Streaming models transcribe while the user speaks.
                     match record_live(&mut cfg, &mut engine, &mic, &rx, &mut active) {
                         Live::Cancelled => cancel(&cfg, &mut mic),
@@ -161,6 +162,14 @@ pub fn run(mut cfg: Config, rx: Receiver<Msg>) {
         if active.is_none() {
             crate::tray::set_busy(false);
         }
+    }
+}
+
+/// The settings a take of `action` runs with.
+fn settings_for(cfg: &Config, action: Action) -> Cow<'_, Config> {
+    match action {
+        Action::Translate => Cow::Owned(cfg.translating()),
+        _ => Cow::Borrowed(cfg),
     }
 }
 
@@ -298,14 +307,21 @@ fn start(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>, action: Actio
         overlay::set(State::Recording);
     }
     // Load while the user speaks.
-    if let Err(e) = engine.load(cfg) {
-        log!("{e}");
+    let failed = match engine.load(cfg) {
+        Err(e) => {
+            log!("{e}");
+            Some("Failed to Load Model")
+        }
+        Ok(()) if action == Action::Translate && !engine.info().is_some_and(|i| i.translate) => Some("This Model Can't Translate"),
+        Ok(()) => None,
+    };
+    if let Some(why) = failed {
         drop(m.take());
         RECORDING.store(false, Ordering::Relaxed);
         if cfg.audio.mute_while_recording {
             mute::restore();
         }
-        notice(cfg, "Failed to Load Model");
+        notice(cfg, why);
         return None;
     }
     Some(Active { action, since: at, latched })
@@ -379,7 +395,7 @@ fn transcribe_and_paste(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>
     let pcm = mic.as_ref().map(|m| m.take()).unwrap_or_default();
     sync_mic(cfg, mic, false);
     stopped(cfg);
-    crate::debug!("take: {:.2}s, streamed: {}, post-process: {:?}", pcm.len() as f32 / engine::SAMPLE_RATE as f32, streamed.is_some(), a.action);
+    crate::debug!("take: {:.2}s, streamed: {}, {:?}", pcm.len() as f32 / engine::SAMPLE_RATE as f32, streamed.is_some(), a.action);
     let show = overlay_on(cfg);
     let post = a.action == Action::PostProcess && cfg.post_process.enabled;
     let raw = match streamed {
@@ -391,7 +407,7 @@ fn transcribe_and_paste(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>
             match engine.load(cfg) {
                 Err(e) => {
                     log!("{e}");
-                    history::push(&cfg.history, "", &pcm, post);
+                    history::push(&cfg.history, "", &pcm, a.action);
                     notice(cfg, "Failed to Load Model");
                     return;
                 }
@@ -412,7 +428,7 @@ fn transcribe_and_paste(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>
         Err(e) => {
             log!("transcription failed: {e}");
             // Kept without text, so it can be retried from the history.
-            history::push(&cfg.history, "", &pcm, post);
+            history::push(&cfg.history, "", &pcm, a.action);
             notice(cfg, "Transcription Failed");
             return;
         }
@@ -438,7 +454,7 @@ fn transcribe_and_paste(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>
         }
     }
     overlay::set(State::Hidden);
-    history::push(&cfg.history, &out, &pcm, post);
+    history::push(&cfg.history, &out, &pcm, a.action);
     let out = postprocess::hook(&out);
     match output::deliver(cfg, &out) {
         Err(e) if e == output::ELEVATED => notice(cfg, "Can't Paste into Admin Apps"),

@@ -63,6 +63,9 @@ with the system. To uninstall, delete those two paths.
 
 - `Ctrl+Space`: tap to start and tap again to stop, or hold to talk.
 - `Ctrl+Shift+Space`: the same, then post-processes the text (when enabled).
+- A shortcut of your choice: the same, but pastes what you said in English, translated on
+  your machine. It can use a model of its own, such as Canary for translation beside Whisper
+  for dictation. Turn on Experimental Features under Advanced, then set it under Experimental.
 - `Escape` while recording, transcribing or post-processing: cancel.
 - Tray menu or `hasty settings`: the settings panel, in Handy's 29 languages, light or dark.
 - Settings live in `config.toml`, reloaded on save: `%APPDATA%\hasty` on Windows,

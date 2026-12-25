@@ -6,6 +6,8 @@
 # enter, tab, backspace, insert, delete, home, end, pageup, pagedown.
 transcribe = "ctrl+space"
 transcribe_post_process = "ctrl+shift+space"  # active when post_process.enabled
+# Pastes what you say in English, through engine.translate_model ("" = off).
+transcribe_translate = ""
 cancel = "escape"          # only intercepted while recording
 # hold_or_toggle: a quick tap toggles, holding longer than the threshold
 # records until you release. Also "hold" (push to talk) or "toggle".
@@ -32,6 +34,8 @@ airpods_mode = false       # macOS: hold a Bluetooth headset with silent output 
 # (~/.cache/huggingface/hub), where Handy downloads models.
 # An absolute path or a file name in the hasty models folder also works.
 model = "handy-computer/cohere-transcribe-2.0-nano-gguf/cohere-transcribe-2.0-nano-Q8_0.gguf"
+# The model of the translate shortcut ("" = the one above).
+translate_model = ""
 accelerator = "auto"       # auto | gpu (falls back to CPU) | cpu
 gpu_device = ""            # part of a device name; `hasty devices` lists them
 unload_after = "5m"        # never | immediately | 2m | 5m | 10m | 15m | 1h

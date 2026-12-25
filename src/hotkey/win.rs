@@ -76,8 +76,12 @@ fn handle(vk: u32, msg: u32) -> bool {
     let b = BINDINGS.read().unwrap();
     let m = mods_now();
     let now = Combo { mods: m, vk };
-    if (now == b.transcribe || now == b.post) && !settings_focused() {
-        let action = if now == b.post { Action::PostProcess } else { Action::Transcribe };
+    // Of two with the same keys, the translate shortcut gives way.
+    let action = [(b.post, Action::PostProcess), (b.transcribe, Action::Transcribe), (b.translate, Action::Translate)]
+        .into_iter()
+        .find(|(c, _)| *c == now)
+        .map(|(_, a)| a);
+    if let Some(action) = action.filter(|_| !settings_focused()) {
         *held = Some((vk, action));
         send(KeyEvent::Down(action, Instant::now()));
         return true;
@@ -92,6 +96,7 @@ fn handle(vk: u32, msg: u32) -> bool {
 const ID_TRANSCRIBE: i32 = 1;
 const ID_POST: i32 = 2;
 const ID_CANCEL: i32 = 3;
+const ID_TRANSLATE: i32 = 4;
 
 /// In the register_hotkey mode, (re)registers the shortcuts on the calling
 /// thread, which must be the one that pumps WM_HOTKEY. The cancel key is held
@@ -101,7 +106,7 @@ pub fn sync_registered(recording: bool) {
         RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
     };
     unsafe {
-        for id in [ID_TRANSCRIBE, ID_POST, ID_CANCEL] {
+        for id in [ID_TRANSCRIBE, ID_POST, ID_CANCEL, ID_TRANSLATE] {
             let _ = UnregisterHotKey(None, id);
         }
     }
@@ -109,15 +114,16 @@ pub fn sync_registered(recording: bool) {
         return;
     }
     let b = BINDINGS.read().unwrap();
-    let mut wanted = vec![(ID_TRANSCRIBE, b.transcribe)];
-    if b.post != b.transcribe {
-        wanted.push((ID_POST, b.post));
-    }
-    if recording {
+    let id_of = |a| match a {
+        Action::Transcribe => ID_TRANSCRIBE,
+        Action::PostProcess => ID_POST,
+        Action::Translate => ID_TRANSLATE,
+    };
+    let mut wanted: Vec<(i32, Combo)> = b.takes().map(|(c, a)| (id_of(a), c)).collect();
+    if recording && b.cancel.vk != 0 {
         wanted.push((ID_CANCEL, b.cancel));
     }
-    // An empty or disabled shortcut has no key.
-    for (id, c) in wanted.into_iter().filter(|(_, c)| c.vk != 0) {
+    for (id, c) in wanted {
         let mut m = MOD_NOREPEAT;
         for (bit, flag) in [(CTRL, MOD_CONTROL), (SHIFT, MOD_SHIFT), (ALT, MOD_ALT), (WIN, MOD_WIN)] {
             if c.mods & bit != 0 {
@@ -136,6 +142,7 @@ pub fn on_hotkey(id: usize) {
         ID_CANCEL => send(KeyEvent::Cancel),
         ID_TRANSCRIBE if !settings_focused() => send(KeyEvent::Toggle(Action::Transcribe, Instant::now())),
         ID_POST if !settings_focused() => send(KeyEvent::Toggle(Action::PostProcess, Instant::now())),
+        ID_TRANSLATE if !settings_focused() => send(KeyEvent::Toggle(Action::Translate, Instant::now())),
         _ => {}
     }
 }

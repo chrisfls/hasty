@@ -50,6 +50,7 @@ Keys worth knowing:
 | Key | What it does |
 |---|---|
 | `hotkeys.transcribe`, `hotkeys.transcribe_post_process`, `hotkeys.cancel` | Shortcuts such as `ctrl+space`, `win+h`, `f9` |
+| `hotkeys.transcribe_translate`, `engine.translate_model` | A shortcut that pastes English whatever you speak, and its model (empty: the dictation model). Set the model with `hasty models use <id> --translate` |
 | `hotkeys.implementation` | `hook` (hold to talk), `register_hotkey` (toggle only), `none` (drive it with `hasty --toggle-transcription`) |
 | `audio.microphone` | Part of a name from `hasty mics`; empty is the system default |
 | `audio.output_device` | Where the start and stop sounds play (`hasty speakers`) |
@@ -119,7 +120,7 @@ hasty history -n 5              # newest first, numbered from 1
 hasty history copy 2
 hasty history retry 1           # transcribe the saved recording again, also one that failed
 hasty history clear --yes       # everything but the starred entries
-hasty transcribe meeting.m4a    # prints only the text; wav mp3 flac ogg opus m4a; --post, --json
+hasty transcribe meeting.m4a    # prints only the text; wav mp3 flac ogg opus m4a; --translate, --post, --json
 hasty -f clip.wav --repeat 3    # Handy's benchmark line: load time, best time, real-time factor
 hasty log -n 80                 # the app log; -f follows it
 ```
@@ -135,7 +136,8 @@ hasty settings models          # open the settings panel on a page
 ```
 
 Pages: `general`, `models`, `advanced`, `post`, `history`, `debug`, `about`,
-and `welcome` (the first-run screen).
+`experimental` (hasty's own features, such as the translate shortcut) and
+`welcome` (the first-run screen).
 
 ## When dictation misbehaves
 

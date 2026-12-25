@@ -264,6 +264,9 @@ fn check_update() -> Result<(), String> {
 
 fn transcribe(a: &Args, file: &Path, handy_format: bool) -> Result<i32, String> {
     let mut cfg = Config::load().unwrap_or_default();
+    if a.flag("--translate") {
+        cfg = cfg.translating();
+    }
     if let Some(m) = a.opt("--model") {
         cfg.engine.model = resolve_model(m)?;
     }
@@ -288,6 +291,9 @@ fn transcribe(a: &Args, file: &Path, handy_format: bool) -> Result<i32, String> 
     let mut eng = engine::Engine::new();
     let t = Instant::now();
     eng.load(&cfg)?;
+    if a.flag("--translate") && !eng.info().is_some_and(|i| i.translate) {
+        return Err(format!("{} can't translate; `hasty models info <id>` says which models do", cfg.engine.model));
+    }
     let load_ms = t.elapsed().as_millis() as u64;
     let backend = eng.info().map(|i| i.backend.clone()).unwrap_or_default();
     let runs = a.num("--repeat")?.unwrap_or(1).max(1);
@@ -400,8 +406,12 @@ fn models(a: &Args) -> Result<i32, String> {
         "use" | "select" => {
             let id = a.need(2, "a model id")?;
             let v = resolve_model(id)?;
-            Config::set_path("engine.model", &toml::Value::String(v.clone()).to_string())?;
-            println!("engine.model = {v}");
+            let key = if a.flag("--translate") { "engine.translate_model" } else { "engine.model" };
+            if a.flag("--translate") && catalog::selected(&v).is_some_and(|e| !e.caps.translate) {
+                return Err(format!("{id} can't translate; `hasty models info <id>` says which models do"));
+            }
+            Config::set_path(key, &toml::Value::String(v.clone()).to_string())?;
+            println!("{key} = {v}");
             if let Some(e) = catalog::selected(&v) {
                 if e.needs_detector() && engine::detector_path().is_none() {
                     println!("note: auto language needs the detector; run `hasty models download {}`", catalog::detector().map(|d| d.id).unwrap_or_default());
@@ -683,7 +693,7 @@ fn history_cmd(a: &Args) -> Result<i32, String> {
                     .enumerate()
                     .map(|(i, e)| {
                         json!({"index": i + 1, "time": e.time, "text": e.text, "starred": starred.contains(&e.time),
-                            "post_processed": e.post, "file": e.file,
+                            "post_processed": e.post, "translated": e.translate, "file": e.file,
                             "recording": history::recording(&e.time).map(|p| p.display().to_string())})
                     })
                     .collect();
@@ -995,6 +1005,7 @@ fn status(as_json: bool) -> Result<(), String> {
                 "model": cfg.engine.model, "model_name": model_name, "model_installed": installed,
                 "language": cfg.transcription.language, "spoken_languages": cfg.transcription.spoken_languages,
                 "microphone": cfg.audio.microphone, "hotkey": cfg.hotkeys.transcribe,
+                "translate_hotkey": cfg.hotkeys.transcribe_translate, "translate_model": cfg.engine.translate_model,
                 "post_process_hotkey": cfg.hotkeys.transcribe_post_process, "post_processing": pp,
                 "config": Config::path().display().to_string(), "catalog": src, "catalog_models": n,
             })
@@ -1006,6 +1017,10 @@ fn status(as_json: bool) -> Result<(), String> {
     println!("  language     {} (speaks: {})", cfg.transcription.language, cfg.transcription.spoken_languages.join(", "));
     println!("  microphone   {}", if cfg.audio.microphone.is_empty() { "system default" } else { &cfg.audio.microphone });
     println!("  hotkeys      {} ({}), post-process {}", cfg.hotkeys.transcribe, cfg.hotkeys.mode, cfg.hotkeys.transcribe_post_process);
+    if !cfg.hotkeys.transcribe_translate.is_empty() {
+        let m = cfg.translating().engine.model;
+        println!("  translate    {} ({})", cfg.hotkeys.transcribe_translate, catalog::selected(&m).map(|e| e.name).unwrap_or(m));
+    }
     println!("  post-process {pp}");
     println!("  config       {}", Config::path().display());
     println!("  catalog      {src}, {n} models");
@@ -1019,7 +1034,8 @@ Run
   hasty [--start-hidden] [--no-tray] [--debug]   start in the tray
   hasty start | quit | status [--json]
   hasty settings [page]          open the settings panel
-                                 (general models advanced post history debug about welcome)
+                                 (general models advanced post history debug about
+                                 experimental welcome)
   hasty diagnose [--secs <n>] [--json]   Windows: Handy's keyboard diagnostic, do key events reach hasty?
 
 Control the running hasty (Handy's flags)
@@ -1030,12 +1046,14 @@ Control the running hasty (Handy's flags)
 Transcribe files
   hasty -f <file> [--model <id>] [--device-index <n>] [--repeat <n>] [--json] [--post]
                                  Handy's benchmark output; wav mp3 flac ogg opus m4a...
-  hasty transcribe <file> [--language <code>] [--post] [--json]
-                                 prints only the text
+  hasty transcribe <file> [--language <code>] [--translate] [--post] [--json]
+                                 prints only the text; --translate: in English,
+                                 with the translate shortcut's model
 
 Models
   hasty models [list] [--all] [--json]       (--list-models works too)
   hasty models download|delete|use|info <id>
+  hasty models use <id> --translate          the model of the translate shortcut
   hasty models recommend [languages...] [--json]
   hasty models update | reset                fetch Handy's newest catalog | go back to the embedded one
   hasty devices [--json]                     compute devices (--list-devices works too)

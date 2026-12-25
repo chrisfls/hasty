@@ -1,12 +1,13 @@
 //! Transcripts in <config dir>/history.txt, newest first, and their
 //! recordings in <config dir>/recordings.
 //! One entry per line: "<local time>\t<escaped text>", then for some entries
-//! "\t<JSON>" saying it was post-processed or came from a file.
+//! "\t<JSON>" saying it was post-processed, translated or came from a file.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 
 use crate::config::{Config, History};
+use crate::hotkey::Action;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Entry {
@@ -16,6 +17,8 @@ pub struct Entry {
     pub text: String,
     /// Dictated with the post-processing shortcut, so a retry runs it again.
     pub post: bool,
+    /// Dictated with the translate shortcut, so a retry translates again.
+    pub translate: bool,
     /// Name of the audio file it was transcribed from.
     pub file: Option<String>,
 }
@@ -70,6 +73,7 @@ impl Entry {
             time: time.to_string(),
             text: unescape(text),
             post: meta["post"].as_bool().unwrap_or(false),
+            translate: meta["translate"].as_bool().unwrap_or(false),
             file: meta["file"].as_str().map(String::from),
         })
     }
@@ -78,6 +82,9 @@ impl Entry {
         let mut meta = serde_json::Map::new();
         if self.post {
             meta.insert("post".into(), true.into());
+        }
+        if self.translate {
+            meta.insert("translate".into(), true.into());
         }
         if let Some(f) = &self.file {
             meta.insert("file".into(), f.as_str().into());
@@ -120,11 +127,11 @@ pub fn set_text(time: &str, text: &str) {
     });
 }
 
-/// Transcribes the saved recording of `e` again, and post-processes it when
-/// the dictation was.
+/// Transcribes the saved recording of `e` again, and translates or
+/// post-processes it when the dictation was.
 pub fn retry(cfg: &Config, e: &Entry) -> Result<String, String> {
     let wav = recording(&e.time).ok_or("that entry has no saved recording (history.keep_recordings)")?;
-    let text = transcribe_file(&wav)?;
+    let text = transcribe_file(&wav, e.translate)?;
     if e.post && cfg.post_process.enabled {
         // A provider that fails leaves the transcript, as after a dictation.
         return Ok(crate::postprocess::run(cfg, &text).unwrap_or(text));
@@ -134,10 +141,13 @@ pub fn retry(cfg: &Config, e: &Entry) -> Result<String, String> {
 
 /// Transcribes a .wav with the current settings in a child `hasty transcribe`,
 /// so the settings panel never loads a model itself.
-pub fn transcribe_file(wav: &std::path::Path) -> Result<String, String> {
+pub fn transcribe_file(wav: &std::path::Path, translate: bool) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("transcribe").arg(wav);
+    if translate {
+        cmd.arg("--translate");
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -199,9 +209,10 @@ fn remove_wav(time: &str) {
     }
 }
 
-/// Adds a dictation. An empty `text` is one whose transcription failed,
-/// which is worth an entry only when its recording is kept.
-pub fn push(h: &History, text: &str, pcm: &[f32], post: bool) {
+/// Adds a dictation made with `action`. An empty `text` is one whose
+/// transcription failed, which is worth an entry only when its recording is
+/// kept.
+pub fn push(h: &History, text: &str, pcm: &[f32], action: Action) {
     let keep = h.keep_recordings != "never" && !pcm.is_empty();
     if off(h) || (text.is_empty() && !keep) {
         return;
@@ -210,12 +221,12 @@ pub fn push(h: &History, text: &str, pcm: &[f32], post: bool) {
     if keep {
         save_wav(&time, pcm);
     }
-    add(h, Entry { time, text: text.to_string(), post, file: None });
+    add(h, Entry { time, text: text.to_string(), post: action == Action::PostProcess, translate: action == Action::Translate, file: None });
 }
 
 /// Adds the transcript of an audio file, which only you delete.
 pub fn push_file(h: &History, text: &str, name: &str) {
-    add(h, Entry { time: crate::util::now_string(), text: text.to_string(), post: false, file: Some(name.to_string()) });
+    add(h, Entry { time: crate::util::now_string(), text: text.to_string(), file: Some(name.to_string()), ..Default::default() });
 }
 
 fn off(h: &History) -> bool {
@@ -334,7 +345,7 @@ mod tests {
 
     #[test]
     fn lines_round_trip() {
-        let e = Entry { time: "t".into(), text: "a\tb\n\\c {}".into(), post: true, file: Some("x \"y\".m4a".into()) };
+        let e = Entry { time: "t".into(), text: "a\tb\n\\c {}".into(), post: true, translate: true, file: Some("x \"y\".m4a".into()) };
         assert_eq!(Entry::parse(e.line().trim_end_matches('\n')), Some(e));
         // Written by 0.2.0, which kept tabs as they were.
         assert_eq!(Entry::parse("t\ta\tb").unwrap().text, "a\tb");

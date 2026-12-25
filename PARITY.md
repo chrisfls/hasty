@@ -159,4 +159,6 @@ Behaviour that differs:
 - The model runs inside hasty. A crash in the graphics driver ends hasty; Handy runs the model in a process of its own, and falls back to the CPU after a crash.
 - Notices, such as "Failed to Paste Text", go away after a few seconds. Handy keeps some until you close them.
 
+Handy has no match for the translate shortcut, `hotkeys.transcribe_translate`, and its own model, `engine.translate_model`. hasty's own features stay out of Handy's pages: they have an Experimental page, in the sidebar while `app.experimental` is on.
+
 Done is not tested everywhere: see the README for what has run on each system.

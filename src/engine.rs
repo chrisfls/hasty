@@ -61,6 +61,8 @@ pub struct Output {
 
 pub struct Engine {
     session: Option<Session>,
+    /// The file the session came from.
+    path: PathBuf,
     info: Option<Info>,
     silero: Option<VadSession>,
     silero_frame: usize,
@@ -73,6 +75,7 @@ impl Engine {
     pub fn new() -> Self {
         Engine {
             session: None,
+            path: PathBuf::new(),
             info: None,
             silero: None,
             silero_frame: 512,
@@ -101,13 +104,18 @@ impl Engine {
         self.langid = None;
     }
 
+    /// Loads the model of `cfg`, in place of another one.
     pub fn load(&mut self, cfg: &Config) -> Result<(), String> {
+        let path = cfg.model_path();
         if self.session.is_some() {
-            return Ok(());
+            if self.path == path {
+                return Ok(());
+            }
+            self.session = None;
+            self.info = None;
         }
         init_backends();
         let t = Instant::now();
-        let path = cfg.model_path();
         if !path.exists() {
             return Err(format!("model not found: {} (download one with `hasty models download <id>`)", path.display()));
         }
@@ -142,6 +150,7 @@ impl Engine {
         let mut session = model.session().map_err(|e| e.to_string())?;
         session.set_cancel_token(cancel_token());
         self.session = Some(session);
+        self.path = path;
         self.info = Some(info);
         Ok(())
     }
