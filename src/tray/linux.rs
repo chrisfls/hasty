@@ -8,7 +8,7 @@ use ksni::blocking::{Handle, TrayMethods};
 use ksni::menu::{CheckmarkItem, StandardItem, SubMenu};
 use ksni::MenuItem;
 
-use super::{icon_rgba, post, App, Item, Main};
+use super::{icon_rgba, post, App, Doing, Item, Main};
 
 pub fn init() {}
 
@@ -46,7 +46,7 @@ fn copy(items: &[Item]) -> Vec<Entry> {
 struct Sni {
     menu: Vec<Entry>,
     tip: String,
-    busy: bool,
+    doing: Doing,
 }
 
 /// SNI labels treat `_` as the access-key marker.
@@ -97,7 +97,7 @@ impl ksni::Tray for Sni {
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        let (px, n) = icon_rgba(self.busy);
+        let (px, n) = icon_rgba(self.doing);
         // RGBA to ARGB, network byte order.
         let data = px.chunks_exact(4).flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
         vec![ksni::Icon { width: n as i32, height: n as i32, data }]
@@ -116,19 +116,19 @@ pub struct Tray(Handle<Sni>);
 
 impl Tray {
     pub fn new(menu: &[Item], tip: &str) -> Option<Tray> {
-        Sni { menu: copy(menu), tip: tip.into(), busy: false }
+        Sni { menu: copy(menu), tip: tip.into(), doing: Doing::Nothing }
             .spawn()
             .map_err(|e| crate::log!("tray icon: {e} (is a StatusNotifierItem host running?)"))
             .ok()
             .map(Tray)
     }
 
-    pub fn set(&mut self, menu: &[Item], tip: &str, busy: bool) {
+    pub fn set(&mut self, menu: &[Item], tip: &str, doing: Doing) {
         let (menu, tip) = (copy(menu), tip.to_string());
         self.0.update(move |s| {
             s.menu = menu;
             s.tip = tip;
-            s.busy = busy;
+            s.doing = doing;
         });
     }
 }

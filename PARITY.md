@@ -45,9 +45,9 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | Audio feedback, volume | `feedback.sounds`, `feedback.volume` | ✅ | |
 | Sound theme (marimba / pop / custom) | `feedback.sound_theme`, `custom_*` | ✅ | |
 | Output device for the cues | `audio.output_device` | ✅ | |
-| Overlay position | `feedback.overlay_position` | 🟡 | On the main screen; Handy follows the screen in use |
-| Overlay style (none / minimal / live text) | `feedback.overlay_style` | 🟡 | Live text with streaming models. The live words skip `chinese_script`, which the pasted text gets |
-| Tray icon shows the state | tray | 🟡 | Its colours swap during a take; Handy has an icon each for recording and transcribing |
+| Overlay position | `feedback.overlay_position` | ✅ | On the screen the pointer is on, as in Handy |
+| Overlay style (none / minimal / live text) | `feedback.overlay_style` | ✅ | Live words with streaming models, up to three lines. The pill has a level meter, the time and a cancel button. On macOS it has no button, since clicks pass through it. A notice says what to do about the error |
+| Tray icon shows the state | tray | ✅ | An icon each for resting, recording and transcribing |
 
 ## Models
 
@@ -161,6 +161,7 @@ Behaviour that differs:
 - The speech engine runs in a process of its own, `hasty engine`, as in Handy. After a crash or a hang, hasty transcribes the same take again in a fresh one, on the CPU when the graphics card failed.
 - The dictation model and the translation model stay loaded side by side while `engine.unload_after` allows, so changing shortcut loads nothing.
 - API keys go to `curl` through its standard input, never its command line, which other programs can read.
+- On X11 the pill stays out of the window manager's hands, so that it never takes the focus from the program you dictate into.
 - Notices, such as "Failed to Paste Text", go away after a few seconds. Handy keeps some until you close them.
 
 Handy has no match for the translate shortcut, `hotkeys.transcribe_translate`, and its own model, `engine.translate_model`. hasty's own features stay out of Handy's pages: they have an Experimental page, in the sidebar while `app.experimental` is on.

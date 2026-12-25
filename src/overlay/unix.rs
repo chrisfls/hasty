@@ -8,17 +8,24 @@ use std::io::{BufRead, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use eframe::egui;
+use eframe::egui::{self, pos2, vec2, Color32};
+use serde_json::json;
 
-use super::{label, set, state, State, BOTTOM, TEXT};
+use super::view::{self, Anchor, Shape, View, BARS};
+use super::{label, notice_time, set, state, State, BOTTOM, NOTICE, TEXT};
+use crate::i18n;
+use crate::ipc;
 
 static CHILD: Mutex<Option<(Child, ChildStdin)>> = Mutex::new(None);
 /// Bumped at each change, so a delayed hide or stop acts only on the latest.
 static GEN: AtomicU64 = AtomicU64::new(0);
-const NOTICE: Duration = Duration::from_millis(3500);
 const LINGER: Duration = Duration::from_secs(5);
+
+/// A click on macOS would bring the pill's process to the front, away from
+/// the app you dictate into, so there clicks go through the pill.
+const CLICKS: bool = cfg!(not(target_os = "macos"));
 
 /// Starts the level sampler; the window itself starts with the first take.
 pub fn create() {
@@ -44,13 +51,16 @@ pub fn shutdown() {
 pub(super) fn post() {
     let st = state();
     let g = GEN.fetch_add(1, Ordering::Relaxed) + 1;
-    let text = match st {
-        State::Recording | State::Notice => TEXT.lock().unwrap().clone(),
-        State::Hidden => String::new(),
-        _ => label(st),
-    };
-    let text = crate::i18n::visual(&text.replace(['\n', '\r'], " "));
-    write(&format!("S {} {} {}\n", st as u8, BOTTOM.load(Ordering::Relaxed), text), st != State::Hidden);
+    let (title, advice) = if st == State::Notice { NOTICE.lock().unwrap().clone() } else { (label(st), String::new()) };
+    let line = json!({
+        "state": st as u8,
+        "bottom": BOTTOM.load(Ordering::Relaxed) == 1,
+        "secs": super::seconds(),
+        "text": *TEXT.lock().unwrap(),
+        "label": title,
+        "advice": advice,
+    });
+    write(&format!("S {line}\n"), st != State::Hidden);
     let later = |after: Duration, f: fn()| {
         std::thread::spawn(move || {
             std::thread::sleep(after);
@@ -60,7 +70,7 @@ pub(super) fn post() {
         });
     };
     match st {
-        State::Notice => later(NOTICE, || set(State::Hidden)),
+        State::Notice => later(notice_time(), || set(State::Hidden)),
         State::Hidden => later(LINGER, shutdown),
         _ => {}
     }
@@ -96,35 +106,58 @@ fn write(line: &str, start: bool) {
     }
 }
 
-#[derive(Default)]
+// ------------------------------------------------------- the child process
+
 struct Shared {
-    state: u8,
+    state: State,
     bottom: bool,
     text: String,
-    levels: [f32; 24],
+    label: String,
+    advice: String,
+    levels: [f32; BARS],
+    /// When the take began, and when the pill appeared.
+    began: Instant,
+    shown: Instant,
 }
-
-const BASE_W: f32 = 200.0;
-const LIVE_W: f32 = 460.0;
-const H: f32 = 36.0;
 
 struct Pill {
     shared: Arc<Mutex<Shared>>,
-    shown: Option<(u8, bool, u32)>,
+    theme: String,
+    /// The area of the screen in use, in points, while the pill shows.
+    screen: Option<egui::Rect>,
+    placed: Option<egui::Rect>,
 }
 
 impl Pill {
-    fn width(&self, s: &Shared, ctx: &egui::Context) -> f32 {
-        let text_w = |t: &str| {
-            ctx.fonts_mut(|f| f.layout_no_wrap(t.to_string(), egui::FontId::proportional(15.0), egui::Color32::WHITE).size().x)
+    fn frame(&self, s: &Shared, ctx: &egui::Context) -> view::Frame {
+        let pointer = CLICKS.then(|| ctx.input(|i| i.pointer.latest_pos()).map(|p| (p.x, p.y)));
+        let v = View {
+            state: s.state,
+            text: &s.text,
+            label: &s.label,
+            advice: &s.advice,
+            levels: &s.levels,
+            secs: s.began.elapsed().as_secs() as u32,
+            clock: s.shown.elapsed().as_secs_f32(),
+            dark: match self.theme.as_str() {
+                "light" => false,
+                "dark" => true,
+                _ => ctx.system_theme() != Some(egui::Theme::Light),
+            },
+            bottom: s.bottom,
+            rtl: i18n::is_rtl(),
+            pointer,
         };
-        match s.state {
-            1 if !s.text.is_empty() => LIVE_W,
-            0 | 1 => BASE_W,
-            5 => (text_w(&s.text) + 48.0).clamp(BASE_W, LIVE_W),
-            _ => (text_w(&s.text) + 48.0).max(BASE_W),
-        }
+        view::frame(&v, &|t, size, strong| ctx.fonts_mut(|f| f.layout_no_wrap(t.to_string(), font(size, strong), Color32::WHITE).size().x))
     }
+}
+
+fn font(size: f32, strong: bool) -> egui::FontId {
+    egui::FontId::new(size, if strong { crate::settings::medium() } else { egui::FontFamily::Proportional })
+}
+
+fn color(c: view::Rgb) -> Color32 {
+    Color32::from_rgb(c[0], c[1], c[2])
 }
 
 impl eframe::App for Pill {
@@ -134,94 +167,137 @@ impl eframe::App for Pill {
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let s = self.shared.lock().unwrap();
-        let w = self.width(&s, ctx);
-        let want = (s.state, s.bottom, w as u32);
-        if self.shown == Some(want) {
+        if s.state == State::Hidden {
+            if self.placed.take().is_some() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
+            self.screen = None;
             return;
         }
-        if s.state == 0 {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            self.shown = Some(want);
+        let f = self.frame(&s, ctx);
+        let screen = self.screen.or_else(|| screen_in_use(ctx.pixels_per_point()));
+        self.screen = screen;
+        let screen = screen.or_else(|| ctx.input(|i| i.viewport().monitor_size).map(|m| egui::Rect::from_min_size(pos2(0.0, 0.0), m)));
+        let size = vec2(f.w.ceil(), f.h);
+        let at = screen.map(|r| {
+            let y = if s.bottom { r.bottom() - size.y - if cfg!(target_os = "macos") { 15.0 } else { 56.0 } } else { r.top() + 10.0 };
+            pos2(r.center().x - size.x / 2.0, y).round()
+        });
+        let want = egui::Rect::from_min_size(at.unwrap_or_default(), size);
+        if self.placed == Some(want) {
             return;
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, H)));
-        if let Some(m) = ctx.input(|i| i.viewport().monitor_size) {
-            let y = if s.bottom { m.y - H - 56.0 } else { 10.0 };
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2((m.x - w) / 2.0, y)));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        if let Some(at) = at {
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(at));
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
-        self.shown = Some(want);
+        if self.placed.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        }
+        self.placed = Some(want);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let s = self.shared.lock().unwrap();
-        let rect = ui.max_rect();
-        let p = ui.painter();
-        p.rect_filled(rect, H / 2.0, egui::Color32::from_rgba_unmultiplied(0x1c, 0x1c, 0x20, 235));
-        let cy = rect.center().y;
-        let pink = egui::Color32::from_rgb(0xe0, 0x62, 0x9e);
-        let dot = match s.state {
-            1 => pink,
-            5 => egui::Color32::from_rgb(0xf0, 0xb0, 0x40),
-            _ => egui::Color32::from_gray(0xa0),
-        };
-        p.circle_filled(egui::pos2(rect.left() + 16.0, cy), 5.0, dot);
-        let font = egui::FontId::proportional(15.0);
-        let white = egui::Color32::from_gray(0xf0);
-        if s.state == 1 {
-            let n = if s.text.is_empty() { 24 } else { 9 };
-            let (bx, bw, gap) = (rect.left() + 32.0, 4.0, 2.0);
-            for (i, l) in s.levels[24 - n..].iter().enumerate() {
-                let a = (l.sqrt() * 2.2).min(1.0);
-                let h = 3.0 + a * 22.0;
-                let x = bx + i as f32 * (bw + gap);
-                p.rect_filled(egui::Rect::from_min_size(egui::pos2(x, cy - h / 2.0), egui::vec2(bw, h)), 2.0, pink);
-            }
-            if !s.text.is_empty() {
-                let left = bx + n as f32 * (bw + gap) + 8.0;
-                let max = rect.right() - left - 16.0;
-                let chars: Vec<char> = s.text.chars().collect();
-                let fits = |from: usize| {
-                    let t: String = if from == 0 { s.text.clone() } else { std::iter::once('…').chain(chars[from..].iter().copied()).collect() };
-                    let g = p.layout_no_wrap(t, font.clone(), white);
-                    (g.size().x <= max, g)
-                };
-                let (mut lo, mut hi) = (0usize, chars.len());
-                while lo < hi {
-                    let mid = (lo + hi) / 2;
-                    if fits(mid).0 {
-                        hi = mid;
-                    } else {
-                        lo = mid + 1;
+        if s.state == State::Hidden {
+            return;
+        }
+        let f = self.frame(&s, ui.ctx());
+        let rect = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(f.w, f.h));
+        let mut p = ui.painter().clone();
+        p.set_opacity((s.shown.elapsed().as_secs_f32() / 0.12).min(1.0));
+        p.rect(rect, f.radius, color(f.back), egui::Stroke::new(1.0, color(f.edge)), egui::StrokeKind::Inside);
+        for shape in &f.shapes {
+            match shape {
+                Shape::Disc { x, y, r, c } => drop(p.circle_filled(pos2(*x, *y), *r, color(*c))),
+                Shape::Bar { x, y, w, h, r, c } => drop(p.rect_filled(egui::Rect::from_min_size(pos2(*x, *y), vec2(*w, *h)), *r, color(*c))),
+                Shape::Line { a, b, w, c } => {
+                    p.line_segment([pos2(a.0, a.1), pos2(b.0, b.1)], egui::Stroke::new(*w, color(*c)));
+                    for (x, y) in [*a, *b] {
+                        p.circle_filled(pos2(x, y), w / 2.0, color(*c));
                     }
                 }
-                let g = fits(lo).1;
-                p.galley(egui::pos2(left, cy - g.size().y / 2.0), g, white);
+                Shape::Text { x, y, size, strong, c, anchor, s } => {
+                    let align = match anchor {
+                        Anchor::Left => egui::Align2::LEFT_CENTER,
+                        Anchor::Center => egui::Align2::CENTER_CENTER,
+                        Anchor::Right => egui::Align2::RIGHT_CENTER,
+                    };
+                    p.text(pos2(*x, *y), align, i18n::visual(s), font(*size, *strong), color(*c));
+                }
             }
-            ui.ctx().request_repaint_after(Duration::from_millis(40));
-        } else {
-            let g = p.layout_no_wrap(s.text.clone(), font, white);
-            p.galley(egui::pos2(rect.left() + 30.0, cy - g.size().y / 2.0), g, white);
         }
+        if CLICKS {
+            let r = ui.interact(rect, egui::Id::unique("pill"), egui::Sense::click());
+            let at = r.interact_pointer_pos().or(r.hover_pos());
+            let on_close = at.is_some_and(|p| f.on_close(p.x, p.y));
+            if on_close || s.state == State::Notice {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if r.clicked() {
+                if s.state == State::Notice {
+                    drop(s);
+                    self.shared.lock().unwrap().state = State::Hidden;
+                } else if on_close {
+                    ipc::send(ipc::Command::Cancel);
+                }
+            }
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(40));
     }
 }
 
-fn load_fonts(ctx: &egui::Context) {
-    let cfg = crate::config::Config::load().unwrap_or_default();
-    let mut codes = vec![crate::i18n::code()];
+/// The screen the pointer is on, in points; None to leave it to egui.
+#[cfg(not(target_os = "macos"))]
+fn screen_in_use(scale: f32) -> Option<egui::Rect> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::{randr::ConnectionExt as _, xproto::ConnectionExt as _};
+    let (c, n) = x11rb::connect(None).ok()?;
+    let root = c.setup().roots.get(n)?.root;
+    let p = c.query_pointer(root).ok()?.reply().ok()?;
+    let all = c.randr_get_monitors(root, true).ok()?.reply().ok()?.monitors;
+    let here = |m: &&x11rb::protocol::randr::MonitorInfo| {
+        (m.x..m.x.saturating_add_unsigned(m.width)).contains(&p.root_x) && (m.y..m.y.saturating_add_unsigned(m.height)).contains(&p.root_y)
+    };
+    let m = all.iter().find(here).or(all.iter().find(|m| m.primary)).or(all.first())?;
+    Some(egui::Rect::from_min_size(pos2(m.x as f32, m.y as f32) / scale, vec2(m.width as f32, m.height as f32) / scale))
+}
+
+/// macOS measures in points from the bottom left of the first screen.
+#[cfg(target_os = "macos")]
+fn screen_in_use(_scale: f32) -> Option<egui::Rect> {
+    use objc2_app_kit::{NSEvent, NSScreen};
+    let all = NSScreen::screens(objc2::MainThreadMarker::new()?);
+    let first = all.iter().next()?.frame();
+    let p = NSEvent::mouseLocation();
+    let here = all.iter().find(|s| {
+        let f = s.frame();
+        (f.origin.x..=f.origin.x + f.size.width).contains(&p.x) && (f.origin.y..=f.origin.y + f.size.height).contains(&p.y)
+    });
+    // Without the menu bar and the Dock.
+    let v = here.map(|s| s.visibleFrame()).unwrap_or(first);
+    let top = first.size.height - v.origin.y - v.size.height;
+    Some(egui::Rect::from_min_size(pos2(v.origin.x as f32, top as f32), vec2(v.size.width as f32, v.size.height as f32)))
+}
+
+fn load_fonts(ctx: &egui::Context, cfg: &crate::config::Config) {
+    ctx.set_fonts(crate::settings::fonts());
+    let mut codes = vec![i18n::code()];
     let spoken = &cfg.transcription.language;
     if spoken != "auto" && !spoken.is_empty() {
         codes.push(spoken.clone());
     }
+    codes.extend(cfg.transcription.spoken_languages.iter().cloned());
+    codes.dedup();
     for c in codes {
-        if let Some(path) = crate::i18n::font_files(&c).into_iter().find(|p| p.exists()) {
+        if let Some(path) = i18n::font_files(&c).into_iter().find(|p| p.exists()) {
             if let Ok(bytes) = std::fs::read(&path) {
                 let key = path.to_string_lossy().into_owned();
                 ctx.add_font(egui::FontInsert::new(
                     &key,
                     egui::FontData::from_owned(bytes),
-                    vec![egui::InsertFontFamily { family: egui::FontFamily::Proportional, priority: egui::FontPriority::Lowest }],
+                    [egui::FontFamily::Proportional, crate::settings::medium()].map(|family| egui::InsertFontFamily { family, priority: egui::FontPriority::Lowest }).to_vec(),
                 ));
             }
         }
@@ -231,52 +307,51 @@ fn load_fonts(ctx: &egui::Context) {
 /// `hasty overlay`: the pill window, driven by the tray over stdin.
 pub fn child_main() -> i32 {
     let cfg = crate::config::Config::load().unwrap_or_default();
-    crate::i18n::init(&cfg.app.language);
-    let shared = Arc::new(Mutex::new(Shared::default()));
+    i18n::init(&cfg.app.language);
+    let now = Instant::now();
+    let shared = Arc::new(Mutex::new(Shared {
+        state: State::Hidden,
+        bottom: false,
+        text: String::new(),
+        label: String::new(),
+        advice: String::new(),
+        levels: [0.0; BARS],
+        began: now,
+        shown: now,
+    }));
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("hasty overlay")
             .with_app_id("hasty-overlay")
-            .with_inner_size([BASE_W, H])
+            .with_inner_size([208.0, 40.0])
             .with_decorations(false)
             .with_transparent(true)
             .with_resizable(false)
             .with_always_on_top()
-            .with_mouse_passthrough(true)
+            .with_mouse_passthrough(!CLICKS)
             .with_taskbar(false)
             .with_active(false)
             .with_visible(false)
-            .with_window_type(egui::X11WindowType::Notification),
+            .with_window_type(egui::X11WindowType::Notification)
+            // X11: out of the window manager's hands, or some give it the
+            // focus and the text has nowhere to go.
+            .with_override_redirect(true),
         ..Default::default()
     };
     let reader = shared.clone();
     let creator: eframe::AppCreator = Box::new(move |cc| {
-        load_fonts(&cc.egui_ctx);
+        load_fonts(&cc.egui_ctx, &cfg);
         let ctx = cc.egui_ctx.clone();
         std::thread::spawn(move || {
             for line in std::io::stdin().lock().lines() {
                 let Ok(line) = line else { break };
-                let mut s = reader.lock().unwrap();
-                if let Some(v) = line.strip_prefix("L ") {
-                    s.levels.rotate_left(1);
-                    s.levels[23] = v.trim().parse().unwrap_or(0.0);
-                } else if let Some(rest) = line.strip_prefix("S ") {
-                    let mut parts = rest.splitn(3, ' ');
-                    let st: u8 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
-                    s.bottom = parts.next() == Some("1");
-                    s.text = parts.next().unwrap_or("").to_string();
-                    if st != s.state && st == 1 {
-                        s.levels = [0.0; 24];
-                    }
-                    s.state = st;
-                }
-                drop(s);
+                read(&line, &mut reader.lock().unwrap());
                 ctx.request_repaint();
             }
             // The tray is gone.
             std::process::exit(0);
         });
-        Ok(Box::new(Pill { shared, shown: None }))
+        Ok(Box::new(Pill { shared, theme: cfg.app.theme, screen: None, placed: None }))
     });
     match eframe::run_native("hasty overlay", opts, creator) {
         Ok(()) => 0,
@@ -285,4 +360,24 @@ pub fn child_main() -> i32 {
             1
         }
     }
+}
+
+fn read(line: &str, s: &mut Shared) {
+    if let Some(v) = line.strip_prefix("L ") {
+        s.levels.rotate_left(1);
+        s.levels[BARS - 1] = v.trim().parse().unwrap_or(0.0);
+        return;
+    }
+    let Some(v) = line.strip_prefix("S ").and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok()) else { return };
+    let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+    let was = std::mem::replace(&mut s.state, State::from(v["state"].as_u64().unwrap_or(0) as u8));
+    if was == State::Hidden {
+        s.shown = Instant::now();
+    }
+    if s.state == State::Recording && was != State::Recording {
+        s.levels = [0.0; BARS];
+        s.began = Instant::now().checked_sub(Duration::from_secs(v["secs"].as_u64().unwrap_or(0))).unwrap_or_else(Instant::now);
+    }
+    s.bottom = v["bottom"] == true;
+    (s.text, s.label, s.advice) = (text("text"), text("label"), text("advice"));
 }

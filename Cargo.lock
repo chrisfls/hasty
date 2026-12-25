@@ -2054,6 +2054,7 @@ dependencies = [
  "transcribe-cpp",
  "tray-icon",
  "windows 0.61.3",
+ "x11rb",
 ]
 
 [[package]]

@@ -1,28 +1,42 @@
-//! Windows: the pill drawn with GDI in a layered, click-through,
-//! never-focused popup on the main thread.
+//! Windows: the pill in a layered, never-focused popup on the main thread.
+//! Shapes are drawn by overlay/raster.rs and text by GDI, into one bitmap
+//! whose edges fade into the screen.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::Mutex;
+use std::time::Instant;
 
 use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForSystem;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::{label, set, state, State, BOTTOM, TEXT};
+use super::raster::{round_rect, Canvas};
+use super::view::{self, Anchor, Frame, Rgb, Shape, View, BARS};
+use super::{label, notice_time, set, state, State, BOTTOM, NOTICE, TEXT};
+use crate::{i18n, ipc, util};
 
 static HWND_: AtomicIsize = AtomicIsize::new(0);
-static LEVELS: Mutex<[f32; 24]> = Mutex::new([0.0; 24]);
 
 const WM_STATE: u32 = WM_APP + 1;
 const TIMER: usize = 1;
 const TIMER_NOTICE: usize = 2;
-const NOTICE_MS: u32 = 3500;
-const BASE_W: i32 = 200;
-const LIVE_W: i32 = 460;
-const H: i32 = 36;
+
+/// What the pill keeps while it shows.
+struct Pill {
+    shown: Instant,
+    /// The work area of the screen in use, in pixels, and its scale.
+    area: RECT,
+    scale: f32,
+    dark: bool,
+    levels: [f32; BARS],
+    pointer: Option<(f32, f32)>,
+}
+
+static PILL: Mutex<Option<Pill>> = Mutex::new(None);
 
 pub(super) fn post() {
     let h = HWND_.load(Ordering::Relaxed);
@@ -31,10 +45,6 @@ pub(super) fn post() {
             let _ = PostMessageW(Some(HWND(h as _)), WM_STATE, WPARAM(0), LPARAM(0));
         }
     }
-}
-
-fn scale(v: i32) -> i32 {
-    v * unsafe { GetDpiForSystem() } as i32 / 96
 }
 
 pub fn shutdown() {}
@@ -51,98 +61,233 @@ pub fn create() {
             ..Default::default()
         };
         RegisterClassW(&wc);
-        let hwnd = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            w!("hasty-overlay"),
-            w!("hasty"),
-            WS_POPUP,
-            0,
-            0,
-            scale(BASE_W),
-            scale(H),
-            None,
-            None,
-            Some(hinst.into()),
-            None,
-        )
-        .expect("overlay window");
-        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 235, LWA_ALPHA);
+        let style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        let hwnd = CreateWindowExW(style, w!("hasty-overlay"), w!("hasty"), WS_POPUP, 0, 0, 1, 1, None, None, Some(hinst.into()), None).expect("overlay window");
         HWND_.store(hwnd.0 as isize, Ordering::Relaxed);
     }
 }
 
-fn font(px: i32, weight: i32) -> HFONT {
-    unsafe {
-        CreateFontW(scale(px), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY, 0, w!("Segoe UI"))
+impl Pill {
+    /// On the screen the pointer is on.
+    fn new() -> Pill {
+        let mut p = POINT::default();
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let (mut dpi, mut dpi_y) = (96, 96);
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+            let m = MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY);
+            let _ = GetMonitorInfoW(m, &mut info);
+            let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+        }
+        let dark = match crate::config::Config::load().unwrap_or_default().app.theme.as_str() {
+            "light" => false,
+            "dark" => true,
+            _ => !util::system_is_light(),
+        };
+        Pill { shown: Instant::now(), area: info.rcWork, scale: dpi as f32 / 96.0, dark, levels: [0.0; BARS], pointer: None }
+    }
+
+    fn frame(&self, text: &Text) -> Frame {
+        let st = state();
+        let (title, advice) = if st == State::Notice { NOTICE.lock().unwrap().clone() } else { (label(st), String::new()) };
+        let live = TEXT.lock().unwrap().clone();
+        let v = View {
+            state: st,
+            text: &live,
+            label: &title,
+            advice: &advice,
+            levels: &self.levels,
+            secs: super::seconds(),
+            clock: self.shown.elapsed().as_secs_f32(),
+            dark: self.dark,
+            bottom: BOTTOM.load(Ordering::Relaxed) == 1,
+            rtl: i18n::is_rtl(),
+            pointer: Some(self.pointer),
+        };
+        view::frame(&v, &|s, size, strong| text.width(s, size, strong))
+    }
+
+    /// Draws the pill as it is now and puts it on its screen.
+    fn show(&self, hwnd: HWND) {
+        let text = Text::new(self.scale);
+        let f = self.frame(&text);
+        let b = Bitmap::new((f.w * self.scale).ceil() as i32, (f.h * self.scale).ceil() as i32);
+        paint(&f, &b, &text);
+        let gap = |v: f32| (v * self.scale) as i32;
+        let x = self.area.left + (self.area.right - self.area.left - b.w) / 2;
+        let y = if BOTTOM.load(Ordering::Relaxed) == 1 { self.area.bottom - b.h - gap(40.0) } else { self.area.top + gap(10.0) };
+        let fade = (self.shown.elapsed().as_secs_f32() / 0.12).min(1.0);
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: (fade * 255.0) as u8, AlphaFormat: AC_SRC_ALPHA as u8 };
+        unsafe {
+            let (at, size, from) = (POINT { x, y }, SIZE { cx: b.w, cy: b.h }, POINT::default());
+            let _ = UpdateLayeredWindow(hwnd, None, Some(&at), Some(&size), Some(b.dc), Some(&from), COLORREF(0), Some(&blend), ULW_ALPHA);
+        }
     }
 }
 
-/// Width in pixels of `s` in a 15 px font.
-fn text_width(s: &str) -> i32 {
-    unsafe {
-        let dc = GetDC(None);
-        let f = font(15, 500);
-        let old = SelectObject(dc, f.into());
+/// Text in Segoe UI at the screen's scale.
+struct Text {
+    dc: HDC,
+    scale: f32,
+    fonts: Mutex<HashMap<(i32, bool), HFONT>>,
+}
+
+impl Text {
+    fn new(scale: f32) -> Text {
+        Text { dc: unsafe { CreateCompatibleDC(None) }, scale, fonts: Default::default() }
+    }
+
+    fn font(&self, size: f32, strong: bool) -> HFONT {
+        let px = (size * self.scale).round() as i32;
+        *self.fonts.lock().unwrap().entry((px, strong)).or_insert_with(|| unsafe {
+            // Grey edges: coloured ones need to know what is behind.
+            CreateFontW(-px, 0, 0, 0, if strong { 600 } else { 400 }, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, 0, w!("Segoe UI"))
+        })
+    }
+
+    /// In points.
+    fn width(&self, s: &str, size: f32, strong: bool) -> f32 {
         let wide: Vec<u16> = s.encode_utf16().collect();
         let mut sz = SIZE::default();
-        let _ = GetTextExtentPoint32W(dc, &wide, &mut sz);
-        SelectObject(dc, old);
-        let _ = DeleteObject(f.into());
-        ReleaseDC(None, dc);
-        sz.cx
-    }
-}
-
-/// The pill's width for the current state.
-fn width() -> i32 {
-    match state() {
-        State::Recording if !TEXT.lock().unwrap().is_empty() => scale(LIVE_W),
-        State::Notice => (text_width(&TEXT.lock().unwrap()) + scale(30 + 18)).clamp(scale(BASE_W), scale(LIVE_W)),
-        State::Transcribing | State::PostProcessing | State::LoadingModel => {
-            (text_width(&label(state())) + scale(30 + 18)).max(scale(BASE_W))
+        unsafe {
+            SelectObject(self.dc, self.font(size, strong).into());
+            let _ = GetTextExtentPoint32W(self.dc, &wide, &mut sz);
         }
-        _ => scale(BASE_W),
+        sz.cx as f32 / self.scale
     }
 }
 
-unsafe fn place(hwnd: HWND) {
-    let mut wa = RECT::default();
-    let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut wa as *mut _ as _), Default::default());
-    let (w, h) = (width(), scale(H));
-    let x = wa.left + (wa.right - wa.left - w) / 2;
-    let y = if BOTTOM.load(Ordering::Relaxed) == 1 { wa.bottom - h - scale(48) } else { wa.top + scale(10) };
-    let mut cur = RECT::default();
-    let _ = GetWindowRect(hwnd, &mut cur);
-    if cur.right - cur.left != w {
-        let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, h, h);
-        SetWindowRgn(hwnd, Some(rgn), false);
+impl Drop for Text {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteDC(self.dc);
+            for f in self.fonts.lock().unwrap().values() {
+                let _ = DeleteObject((*f).into());
+            }
+        }
     }
-    let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
+}
+
+/// A 32-bit bitmap, top row first, with a DC to draw text into it.
+struct Bitmap {
+    dc: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+    w: i32,
+    h: i32,
+}
+
+impl Bitmap {
+    fn new(w: i32, h: i32) -> Bitmap {
+        let header = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() };
+        let info = BITMAPINFO { bmiHeader: header, ..Default::default() };
+        let mut bits = std::ptr::null_mut();
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            let bmp = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).expect("overlay bitmap");
+            let old = SelectObject(dc, bmp.into());
+            Bitmap { dc, bmp, old, bits: bits as *mut u8, w, h }
+        }
+    }
+
+    fn pixels(&self) -> &mut [u8] {
+        unsafe {
+            let _ = GdiFlush();
+            std::slice::from_raw_parts_mut(self.bits, (self.w * self.h * 4) as usize)
+        }
+    }
+}
+
+impl Drop for Bitmap {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.bmp.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+fn colorref(c: Rgb) -> COLORREF {
+    COLORREF(u32::from_le_bytes([c[0], c[1], c[2], 0]))
+}
+
+/// The frame as premultiplied BGRA.
+fn paint(f: &Frame, b: &Bitmap, text: &Text) {
+    let k = text.scale;
+    let (w, h) = (b.w as usize, b.h as usize);
+    let mut c = Canvas::new(w, h, k);
+    // Square and opaque first, for the text's edges; the corners come last.
+    c.px.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[f.back[0], f.back[1], f.back[2], 255]));
+    f.shapes.iter().for_each(|s| c.draw(s));
+    let px = b.pixels();
+    for (to, from) in px.chunks_exact_mut(4).zip(c.px.chunks_exact(4)) {
+        to.copy_from_slice(&[from[2], from[1], from[0], 255]);
+    }
+    for s in &f.shapes {
+        let Shape::Text { x, y, size, strong, c, anchor, s } = s else { continue };
+        let own = text.width(s, *size, *strong);
+        let left = match anchor {
+            Anchor::Left => *x,
+            Anchor::Center => x - own / 2.0,
+            Anchor::Right => x - own,
+        };
+        let line = size * 0.9;
+        let mut rc = RECT { left: (left * k).round() as i32, right: ((left + own) * k).ceil() as i32 + 2, top: ((y - line) * k) as i32, bottom: ((y + line) * k) as i32 };
+        let mut wide: Vec<u16> = s.encode_utf16().collect();
+        let reading = if i18n::has_rtl(s) { DT_RTLREADING } else { DRAW_TEXT_FORMAT(0) };
+        unsafe {
+            SelectObject(b.dc, text.font(*size, *strong).into());
+            SetBkMode(b.dc, TRANSPARENT);
+            SetTextColor(b.dc, colorref(*c));
+            DrawTextW(b.dc, &mut wide, &mut rc, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_NOCLIP | reading);
+        }
+    }
+    let edge = [f.edge[2], f.edge[1], f.edge[0]];
+    let outer = [0.0, 0.0, f.w * k, f.h * k];
+    for (i, p) in b.pixels().chunks_exact_mut(4).enumerate() {
+        let away = round_rect((i % w) as f32 + 0.5, (i / w) as f32 + 0.5, outer, f.radius * k);
+        let alpha = (0.5 - away).clamp(0.0, 1.0);
+        // The last pixel or so before the end is the border.
+        let border = (away + k.max(1.0) + 0.5).clamp(0.0, 1.0);
+        for j in 0..3 {
+            p[j] = ((p[j] as f32 + (edge[j] as f32 - p[j] as f32) * border) * alpha) as u8;
+        }
+        p[3] = (alpha * 255.0) as u8;
+    }
+}
+
+/// Lends the pill to `f` with the lock free meanwhile: showing or moving the
+/// window sends it messages, which come back to `wndproc` before the call ends.
+fn with_pill(f: impl FnOnce(&mut Option<Pill>)) -> LRESULT {
+    let lock = || PILL.lock().unwrap_or_else(|p| p.into_inner());
+    let mut pill = lock().take();
+    f(&mut pill);
+    *lock() = pill;
+    LRESULT(0)
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_STATE => {
+        WM_STATE => with_pill(|pill| {
             let st = state();
+            let _ = KillTimer(Some(hwnd), TIMER_NOTICE);
             if st == State::Hidden {
                 let _ = KillTimer(Some(hwnd), TIMER);
-                let _ = KillTimer(Some(hwnd), TIMER_NOTICE);
                 let _ = ShowWindow(hwnd, SW_HIDE);
-                *LEVELS.lock().unwrap() = [0.0; 24];
-            } else {
-                place(hwnd);
-                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                SetTimer(Some(hwnd), TIMER, 40, None);
-                if st == State::Notice {
-                    SetTimer(Some(hwnd), TIMER_NOTICE, NOTICE_MS, None);
-                } else {
-                    let _ = KillTimer(Some(hwnd), TIMER_NOTICE);
-                }
-                let _ = InvalidateRect(Some(hwnd), None, false);
+                *pill = None;
+                return;
             }
-            LRESULT(0)
-        }
+            if pill.is_none() {
+                SetTimer(Some(hwnd), TIMER, 40, None);
+            }
+            pill.get_or_insert_with(Pill::new).show(hwnd);
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            if st == State::Notice {
+                SetTimer(Some(hwnd), TIMER_NOTICE, notice_time().as_millis() as u32, None);
+            }
+        }),
         WM_TIMER if wp.0 == TIMER_NOTICE => {
             let _ = KillTimer(Some(hwnd), TIMER_NOTICE);
             if state() == State::Notice {
@@ -150,120 +295,97 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             LRESULT(0)
         }
-        WM_TIMER => {
+        WM_TIMER => with_pill(|pill| {
+            let Some(p) = pill else { return };
             if state() == State::Recording {
-                let mut l = LEVELS.lock().unwrap();
-                l.rotate_left(1);
-                l[23] = crate::audio::level();
+                p.levels.rotate_left(1);
+                p.levels[BARS - 1] = crate::audio::level();
             }
-            let _ = InvalidateRect(Some(hwnd), None, false);
-            LRESULT(0)
-        }
-        WM_PAINT => {
-            paint(hwnd);
-            LRESULT(0)
-        }
-        WM_ERASEBKGND => LRESULT(1),
+            // Layered windows get no message when the pointer leaves.
+            let (mut at, mut rc) = (POINT::default(), RECT::default());
+            let _ = GetCursorPos(&mut at);
+            let _ = GetWindowRect(hwnd, &mut rc);
+            let inside = (rc.left..rc.right).contains(&at.x) && (rc.top..rc.bottom).contains(&at.y);
+            p.pointer = inside.then(|| ((at.x - rc.left) as f32 / p.scale, (at.y - rc.top) as f32 / p.scale));
+            p.show(hwnd);
+        }),
+        WM_LBUTTONDOWN => with_pill(|pill| {
+            let Some(p) = pill else { return };
+            let (x, y) = ((lp.0 & 0xffff) as i16 as f32, (lp.0 >> 16 & 0xffff) as i16 as f32);
+            let on_close = p.frame(&Text::new(p.scale)).on_close(x / p.scale, y / p.scale);
+            if state() == State::Notice {
+                set(State::Hidden);
+            } else if on_close {
+                ipc::dispatch(ipc::Command::Cancel);
+            }
+        }),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
 
-/// The end of `s` that fits in `max` pixels, with a leading ellipsis.
-fn tail_fitting(s: &str, max: i32) -> String {
-    if text_width(s) <= max {
-        return s.to_string();
-    }
-    let chars: Vec<char> = s.chars().collect();
-    // Binary search on the start index.
-    let (mut lo, mut hi) = (0usize, chars.len());
-    while lo < hi {
-        let mid = (lo + hi) / 2;
-        let cand: String = std::iter::once('…').chain(chars[mid..].iter().copied()).collect();
-        if text_width(&cand) <= max {
-            hi = mid;
-        } else {
-            lo = mid + 1;
-        }
-    }
-    std::iter::once('…').chain(chars[lo..].iter().copied()).collect()
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-unsafe fn draw_text(mem: HDC, s: &str, rc: RECT, color: COLORREF, flags: DRAW_TEXT_FORMAT) {
-    let mut text: Vec<u16> = s.encode_utf16().collect();
-    let f = font(15, 500);
-    let f_old = SelectObject(mem, f.into());
-    SetBkMode(mem, TRANSPARENT);
-    SetTextColor(mem, color);
-    let mut tr = rc;
-    DrawTextW(mem, &mut text, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | flags);
-    SelectObject(mem, f_old);
-    let _ = DeleteObject(f.into());
-}
-
-unsafe fn paint(hwnd: HWND) {
-    let mut ps = PAINTSTRUCT::default();
-    let hdc = BeginPaint(hwnd, &mut ps);
-    let mut rc = RECT::default();
-    let _ = GetClientRect(hwnd, &mut rc);
-    let mem = CreateCompatibleDC(Some(hdc));
-    let bmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
-    let old = SelectObject(mem, bmp.into());
-
-    let bg = CreateSolidBrush(COLORREF(0x00201c1c));
-    FillRect(mem, &rc, bg);
-    let _ = DeleteObject(bg.into());
-
-    let st = state();
-    let pink = COLORREF(0x009e62e0); // BGR of #e0629e
-    let amber = COLORREF(0x0040b0f0); // BGR of #f0b040
-    let cy = rc.bottom / 2;
-    let dot_color = match st {
-        State::Recording => pink,
-        State::Notice => amber,
-        _ => COLORREF(0x00a0a0a0),
-    };
-    let dot = CreateSolidBrush(dot_color);
-    let r = scale(5);
-    let x0 = scale(16);
-    let pen_old = SelectObject(mem, GetStockObject(NULL_PEN));
-    let br_old = SelectObject(mem, dot.into());
-    let _ = Ellipse(mem, x0 - r, cy - r, x0 + r, cy + r);
-
-    match st {
-        State::Recording => {
-            let live = TEXT.lock().unwrap().clone();
-            // Level meter, newest on the right; 9 bars beside live text, as Handy.
-            let levels = *LEVELS.lock().unwrap();
-            let n = if live.is_empty() { 24 } else { 9 };
-            let (bx, bw, gap) = (scale(32), scale(4), scale(2));
-            for (i, l) in levels[24 - n..].iter().enumerate() {
-                let a = (l.sqrt() * 2.2).min(1.0);
-                let hh = (scale(3) as f32 + a * scale(22) as f32) as i32;
-                let x = bx + i as i32 * (bw + gap);
-                let _ = RoundRect(mem, x, cy - hh / 2, x + bw, cy + hh / 2, bw, bw);
+    /// The real window: shows, moves on and hides, all without hanging.
+    #[test]
+    fn shows_and_hides() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || unsafe {
+            create();
+            let hwnd = HWND(HWND_.load(Ordering::Relaxed) as _);
+            for st in [State::Recording, State::Transcribing, State::Hidden] {
+                set(st);
+                let until = Instant::now() + std::time::Duration::from_millis(200);
+                while Instant::now() < until {
+                    let mut msg = MSG::default();
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&msg);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                // Not IsWindowVisible, which is false on a desktop nobody sees.
+                let _ = tx.send(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0);
             }
-            if !live.is_empty() {
-                let left = bx + n as i32 * (bw + gap) + scale(8);
-                let max = rc.right - left - scale(16);
-                let shown = tail_fitting(&live, max);
-                draw_text(mem, &shown, RECT { left, right: rc.right - scale(16), ..rc }, COLORREF(0x00f0f0f0), DT_LEFT);
+        });
+        let next = || rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the window hangs");
+        assert_eq!([next(), next(), next()], [true, true, false]);
+    }
+
+    /// Draws the pill off screen: opaque inside, clear at the corners, with
+    /// text on it. HASTY_PILL_SHOTS names a folder to keep the pictures in.
+    #[test]
+    fn paints_every_state() {
+        let words = "The quick brown fox jumps over the lazy dog, and then it goes on to say a few more things that take three whole lines of text to show in the card.";
+        let advice = "Your microphone sent only silence. Check that it isn't muted, or choose a different microphone in Settings.";
+        let mut levels = [0.0; BARS];
+        levels.iter_mut().enumerate().for_each(|(i, l)| *l = 0.02 * i as f32);
+        let all = [
+            ("recording", State::Recording, "", "", ""),
+            ("live", State::Recording, words, "", ""),
+            ("working", State::Transcribing, "", "Transcribing...", ""),
+            ("live-working", State::PostProcessing, words, "Processing...", ""),
+            ("notice", State::Notice, "", "Microphone Is Silent", advice),
+        ];
+        for (name, st, text, title, advice) in all {
+            for (dark, scale) in [(true, 1.0), (false, 1.5)] {
+                let t = Text::new(scale);
+                let v = View { state: st, text, label: title, advice, levels: &levels, secs: 65, clock: 1.0, dark, bottom: true, rtl: false, pointer: Some(None) };
+                let f = view::frame(&v, &|s, size, strong| t.width(s, size, strong));
+                let b = Bitmap::new((f.w * scale).ceil() as i32, (f.h * scale).ceil() as i32);
+                paint(&f, &b, &t);
+                let px = b.pixels();
+                let middle = ((b.h / 2 * b.w + b.w / 2) * 4) as usize;
+                assert_eq!((px[3], px[middle + 3]), (0, 255), "{name}");
+                if let Some(dir) = std::env::var_os("HASTY_PILL_SHOTS") {
+                    let size = 54 + px.len() as u32;
+                    let mut out = b"BM".to_vec();
+                    [size, 0, 54, 40, b.w as u32, -b.h as u32, 1 | 32 << 16, 0, 0, 0, 0, 0, 0].iter().for_each(|v| out.extend(v.to_le_bytes()));
+                    out.extend(&*px);
+                    std::fs::write(std::path::Path::new(&dir).join(format!("{name}-{}.bmp", if dark { "dark" } else { "light" })), out).unwrap();
+                }
             }
         }
-        State::Notice => {
-            let s = TEXT.lock().unwrap().clone();
-            draw_text(mem, &s, RECT { left: scale(30), right: rc.right - scale(14), ..rc }, COLORREF(0x00f0f0f0), DT_LEFT | DT_END_ELLIPSIS);
-        }
-        _ => {
-            draw_text(mem, &label(st), RECT { left: scale(30), ..rc }, COLORREF(0x00f0f0f0), DT_LEFT);
-        }
     }
-    SelectObject(mem, br_old);
-    SelectObject(mem, pen_old);
-    let _ = DeleteObject(dot.into());
-
-    let _ = BitBlt(hdc, 0, 0, rc.right, rc.bottom, Some(mem), 0, 0, SRCCOPY);
-    SelectObject(mem, old);
-    let _ = DeleteObject(bmp.into());
-    let _ = DeleteDC(mem);
-    let _ = EndPaint(hwnd, &ps);
 }

@@ -13,6 +13,7 @@ use crate::config::Config;
 use crate::engine::{Output, SAMPLE_RATE};
 use crate::hotkey::{Action, KeyEvent, RECORDING};
 use crate::overlay::{self, State};
+use crate::tray::Doing;
 use crate::remote::{Error, Event, Remote};
 use crate::{history, log, mute, output, postprocess, sound};
 
@@ -176,7 +177,11 @@ fn sync_state() {
     let live = LIVE.load(Ordering::SeqCst);
     let busy = live || WAITING.load(Ordering::SeqCst) > 0;
     RECORDING.store(busy, Ordering::Relaxed);
-    crate::tray::set_busy(busy);
+    crate::tray::set_doing(match (live, busy) {
+        (true, _) => Doing::Recording,
+        (_, true) => Doing::Transcribing,
+        _ => Doing::Nothing,
+    });
     if !busy && overlay::state() != State::Notice {
         overlay::set(State::Hidden);
     }
@@ -359,7 +364,7 @@ fn start(cfg: &Config, mic: &mut Option<Mic>, action: Action) -> bool {
         m.hold_headset();
     }
     if overlay_on(cfg) {
-        overlay::set(State::Recording);
+        overlay::begin();
     }
     if cfg.feedback.sounds {
         sound::start(&cfg.feedback, &cfg.audio.output_device);
@@ -493,7 +498,11 @@ fn take(job: &Job, engine: &mut Remote, back: &Sender<Msg>, recorded: &mut bool)
         for e in engine.poll() {
             match e {
                 Event::Loaded(i) if job.action == Action::Translate && !i.translate => refused = true,
-                Event::Text(t) => overlay::set_text(&t),
+                Event::Text(heard) => {
+                    let t = &cfg.transcription;
+                    let language = Some(t.language.as_str()).filter(|l| *l != "auto");
+                    overlay::set_text(&crate::chinese::convert(&heard, &t.chinese_script, language))
+                }
                 _ => {}
             }
         }
