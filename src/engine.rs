@@ -113,10 +113,139 @@ pub struct Engine {
     /// The file the session came from.
     path: PathBuf,
     info: Option<Info>,
-    silero: Option<VadSession>,
-    silero_frame: usize,
-    earshot: Option<Box<earshot::Detector>>,
+    silero: Option<Vad>,
+    earshot: Option<Vad>,
     langid: Option<LangIdSession>,
+}
+
+/// A voice detector: the chance of speech in each frame of audio.
+enum Vad {
+    /// With the samples of its frames.
+    Silero(VadSession, usize),
+    Earshot(Box<earshot::Detector>),
+}
+
+impl Vad {
+    fn silero() -> Option<Vad> {
+        init_backends();
+        let name = "silero-vad-v6.2-F32.gguf";
+        // Beside the exe (Windows zip), in ../share/hasty (install.sh), or
+        // in the checkout it was built from.
+        let path = [
+            exe_dir().join(name),
+            exe_dir().join("../share/hasty").join(name),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(name),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| exe_dir().join(name));
+        let model = Model::load_with(&path, &ModelOptions { backend: Backend::Cpu, ..Default::default() })
+            .map_err(|e| log!("Silero VAD unavailable: {e}"))
+            .ok()?;
+        let frame = model.vad_info().map(|i| i.frame_samples as usize).unwrap_or(512);
+        Some(Vad::Silero(model.vad_session().ok()?, frame))
+    }
+
+    fn frame(&self) -> usize {
+        match self {
+            Vad::Silero(_, frame) => *frame,
+            Vad::Earshot(_) => EARSHOT_FRAME,
+        }
+    }
+
+    fn reset(&mut self) {
+        match self {
+            Vad::Silero(v, _) => {
+                v.stream_reset();
+            }
+            Vad::Earshot(d) => d.reset(),
+        }
+    }
+
+    /// The next frames, after those since the last reset. Audio past the last
+    /// whole frame is left out.
+    fn probs(&mut self, pcm: &[f32]) -> Option<Vec<f32>> {
+        let whole = pcm.len() / self.frame() * self.frame();
+        match self {
+            Vad::Silero(v, _) => Some(v.stream_feed(&pcm[..whole]).ok()?.probs),
+            Vad::Earshot(d) => {
+                let mut frame = [0f32; EARSHOT_FRAME];
+                let probs = pcm.chunks_exact(EARSHOT_FRAME).map(|c| {
+                    for (d, s) in frame.iter_mut().zip(c) {
+                        *d = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 };
+                    }
+                    d.predict_f32(&frame)
+                });
+                Some(probs.collect())
+            }
+        }
+    }
+}
+
+/// Passes only speech on to a live stream, with Handy's timings: 60 ms of
+/// voice open it, and it takes the 450 ms before them along; it stays open
+/// 1650 ms after the last voice, as a stream needs the pause to end a word.
+pub struct Gate {
+    /// None passes everything.
+    vad: Option<Vad>,
+    threshold: f32,
+    /// Audio short of a whole frame.
+    rest: Vec<f32>,
+    smooth: Smooth,
+}
+
+impl Gate {
+    pub fn pass(&mut self, pcm: &[f32]) -> Vec<f32> {
+        let Some(vad) = &mut self.vad else { return pcm.to_vec() };
+        self.rest.extend_from_slice(pcm);
+        let frame = vad.frame();
+        let whole = self.rest.len() / frame * frame;
+        let ready: Vec<f32> = self.rest.drain(..whole).collect();
+        let Some(probs) = vad.probs(&ready) else { return ready };
+        let mut out = Vec::new();
+        for (f, p) in ready.chunks_exact(frame).zip(probs) {
+            self.smooth.step(f, p >= self.threshold, &mut out);
+        }
+        out
+    }
+
+    /// The end of the last word, which filled no whole frame.
+    pub fn last(&mut self) -> Vec<f32> {
+        let rest = std::mem::take(&mut self.rest);
+        if self.smooth.left > 0 { rest } else { Vec::new() }
+    }
+}
+
+#[derive(Default)]
+struct Smooth {
+    /// The samples just heard while closed.
+    before: Vec<f32>,
+    /// Samples of voice in a row while closed.
+    voice: usize,
+    /// Samples still to pass while no voice comes; open while above 0.
+    left: usize,
+}
+
+impl Smooth {
+    const OPEN: usize = SAMPLE_RATE * 60 / 1000;
+    const BEFORE: usize = SAMPLE_RATE * 450 / 1000;
+    const AFTER: usize = SAMPLE_RATE * 1650 / 1000;
+
+    fn step(&mut self, frame: &[f32], voice: bool, out: &mut Vec<f32>) {
+        if self.left > 0 {
+            self.left = if voice { Self::AFTER } else { self.left.saturating_sub(frame.len()) };
+            return out.extend_from_slice(frame);
+        }
+        self.before.extend_from_slice(frame);
+        self.voice = if voice { self.voice + frame.len() } else { 0 };
+        if self.voice >= Self::OPEN {
+            (self.voice, self.left) = (0, Self::AFTER);
+            out.append(&mut self.before);
+        } else {
+            let old = self.before.len().saturating_sub(Self::BEFORE + Self::OPEN) / frame.len() * frame.len();
+            self.before.drain(..old);
+        }
+    }
 }
 
 impl Engine {
@@ -126,7 +255,6 @@ impl Engine {
             path: PathBuf::new(),
             info: None,
             silero: None,
-            silero_frame: 512,
             earshot: None,
             langid: None,
         }
@@ -187,58 +315,39 @@ impl Engine {
         Ok(())
     }
 
-    fn load_silero(&mut self) -> Option<&mut VadSession> {
-        if self.silero.is_none() {
-            init_backends();
-            let name = "silero-vad-v6.2-F32.gguf";
-            // Beside the exe (Windows zip), in ../share/hasty (install.sh), or
-            // in the checkout it was built from.
-            let path = [
-                exe_dir().join(name),
-                exe_dir().join("../share/hasty").join(name),
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(name),
-            ]
-                .into_iter()
-                .find(|p| p.is_file())
-                .unwrap_or_else(|| exe_dir().join(name));
-            let model = Model::load_with(&path, &ModelOptions { backend: Backend::Cpu, ..Default::default() })
-                .map_err(|e| log!("Silero VAD unavailable: {e}"))
-                .ok()?;
-            self.silero_frame = model.vad_info().map(|i| i.frame_samples as usize).unwrap_or(512);
-            self.silero = model.vad_session().ok();
+    /// The detector the settings name, ready for new audio.
+    fn vad(&mut self, cfg: &Config) -> Option<&mut Vad> {
+        let earshot = cfg.transcription.vad_backend == "earshot";
+        let slot = if earshot { &mut self.earshot } else { &mut self.silero };
+        if slot.is_none() {
+            *slot = if earshot { Some(Vad::Earshot(earshot::Detector::default_boxed())) } else { Vad::silero() };
         }
-        self.silero.as_mut()
+        let vad = slot.as_mut()?;
+        vad.reset();
+        Some(vad)
     }
 
-    /// Speech probability per frame, and the frame length in samples.
-    fn vad_probs(&mut self, cfg: &Config, pcm: &[f32]) -> Option<(Vec<f32>, usize)> {
-        if cfg.transcription.vad_backend == "earshot" {
-            let det = self.earshot.get_or_insert_with(earshot::Detector::default_boxed);
-            det.reset();
-            let mut frame = [0f32; EARSHOT_FRAME];
-            let probs = pcm
-                .chunks_exact(EARSHOT_FRAME)
-                .map(|c| {
-                    for (d, s) in frame.iter_mut().zip(c) {
-                        *d = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 };
-                    }
-                    det.predict_f32(&frame)
-                })
-                .collect();
-            return Some((probs, EARSHOT_FRAME));
+    /// What decides which audio a live stream hears. Give it back with
+    /// `put_back`, for the next take.
+    pub fn gate(&mut self, cfg: &Config) -> Gate {
+        let on = cfg.transcription.vad && self.vad(cfg).is_some();
+        let slot = if cfg.transcription.vad_backend == "earshot" { &mut self.earshot } else { &mut self.silero };
+        Gate { vad: if on { slot.take() } else { None }, threshold: cfg.transcription.vad_threshold, rest: Vec::new(), smooth: Smooth::default() }
+    }
+
+    pub fn put_back(&mut self, gate: Gate) {
+        match gate.vad {
+            Some(v @ Vad::Silero(..)) => self.silero = Some(v),
+            Some(v @ Vad::Earshot(_)) => self.earshot = Some(v),
+            None => {}
         }
-        self.load_silero()?;
-        let frame = self.silero_frame;
-        let vad = self.silero.as_mut()?;
-        vad.stream_reset();
-        let whole = pcm.len() / frame * frame;
-        Some((vad.stream_feed(&pcm[..whole]).ok()?.probs, frame))
     }
 
     /// The speech regions of `pcm` (sample ranges), padded, merged. One loud
     /// frame alone, such as a click, is no speech.
     fn speech_regions(&mut self, cfg: &Config, pcm: &[f32]) -> Option<Vec<(usize, usize)>> {
-        let (probs, frame) = self.vad_probs(cfg, pcm)?;
+        let vad = self.vad(cfg)?;
+        let (probs, frame) = (vad.probs(pcm)?, vad.frame());
         Some(regions(&probs, frame, cfg.transcription.vad_threshold, pcm.len()))
     }
 
@@ -547,6 +656,24 @@ mod tests {
         probs[50] = 0.9;
         probs[51] = 0.9;
         assert_eq!(regions(&probs, frame, 0.3, 100 * frame), [(41 * frame, 61 * frame)]);
+    }
+
+    #[test]
+    fn a_live_stream_hears_speech_and_the_moments_around_it() {
+        // Frames of 20 ms, each filled with its own number.
+        let frame = SAMPLE_RATE / 50;
+        let hear = |voice: &dyn Fn(usize) -> bool| {
+            let (mut s, mut out) = (Smooth::default(), Vec::new());
+            (0..500).for_each(|i| s.step(&vec![i as f32; frame], voice(i), &mut out));
+            out.chunks(frame).map(|c| c[0] as usize).collect::<Vec<_>>()
+        };
+        assert!(hear(&|_| false).is_empty());
+        assert!(hear(&|i| i % 50 < 2).is_empty(), "clicks");
+        // Voice from 2 s to 3 s: at least 450 ms before it, and 1650 ms after.
+        let heard = hear(&|i| (100..150).contains(&i));
+        let (first, last) = (heard[0], *heard.last().unwrap());
+        assert!((75..=77).contains(&first) && (232..=233).contains(&last), "{first} {last}");
+        assert_eq!(heard, (first..=last).collect::<Vec<_>>(), "with no gap");
     }
 
     #[test]
