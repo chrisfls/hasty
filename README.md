@@ -39,7 +39,7 @@ history and models in `%APPDATA%\hasty`; `-Purge` deletes those too.
 ### Linux and macOS
 
 Each release has a `linux-x64` and a `macos-arm64` tarball holding `bin/hasty` and
-`share/hasty/` (the VAD model). Unpack it into `~/.local`, or any prefix:
+`share/hasty/` (the VAD model and, on Linux, the libraries of the speech engine). Unpack it into `~/.local`, or any prefix:
 
 ```sh
 v=v0.2.0 os=linux-x64     # or macos-arm64
@@ -47,7 +47,8 @@ curl -fL https://github.com/chrisfls/hasty/releases/download/$v/hasty-$v-$os.tar
 ```
 
 The Linux build needs glibc 2.39 or newer (Debian 13, Ubuntu 24.04, Fedora 40), with
-`libvulkan1` and `libasound2`. The macOS build needs macOS 11 on Apple Silicon; the
+`libasound2`; `libvulkan1` lets it use the graphics card. It picks the code for your processor when it
+starts, down to ones without AVX2. The macOS build needs macOS 11 on Apple Silicon; the
 first recording asks for the microphone, and pasting needs Accessibility access.
 
 To build from a checkout instead, install the build tools (see [Build](#build)), then:
@@ -57,9 +58,17 @@ To build from a checkout instead, install the build tools (see [Build](#build)),
 PREFIX=/opt/hasty ./install.sh
 ```
 
-It puts `hasty` in `$PREFIX/bin` and the VAD model in `$PREFIX/share/hasty`, and
+It puts `hasty` in `$PREFIX/bin` and what comes with it in `$PREFIX/share/hasty`, and
 restarts hasty if it was running. Run `hasty` to start it; the tray menu can start it
 with the system. To uninstall, delete those two paths.
+
+### Coming from Handy
+
+`hasty import-handy`, or Import from Handy on the Experimental page (turn on Experimental
+Features under Advanced), brings its settings, shortcuts, custom words, prompts, API keys and
+history over. It only reads Handy's files, and leaves your old hasty settings in `config.toml.bak`.
+A portable Handy keeps them in `Data`: `hasty import-handy <folder>\Data`. Models that Handy
+downloaded are used where they are. Then quit Handy, since both take the same shortcuts.
 
 ## Use
 
@@ -68,7 +77,10 @@ with the system. To uninstall, delete those two paths.
 - A shortcut of your choice: the same, but pastes what you said in English, translated on
   your machine. It can use a model of its own, such as Canary for translation beside Whisper
   for dictation. Turn on Experimental Features under Advanced, then set it under Experimental.
-- `Escape` while recording, transcribing or post-processing: cancel.
+- `Escape` while recording: cancel. Afterwards the key belongs to the app in front again; the
+  pill's button, the tray menu and `hasty --cancel` still stop a transcription.
+- When a dictation goes wrong, the tray icon and the bottom of the panel say so until the next
+  one that works, or until you close the notice.
 - Tray menu or `hasty settings`: the settings panel, in Handy's 29 languages, light or dark.
 - `Ctrl+Shift+D` in the settings panel (`Cmd+Shift+D` on macOS) shows the Debug page, as in Handy.
 - Settings live in `config.toml`, reloaded on save: `%APPDATA%\hasty` on Windows,
