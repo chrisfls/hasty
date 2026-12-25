@@ -298,25 +298,11 @@ fn float() {
 
 fn load_fonts(ctx: &egui::Context, cfg: &crate::config::Config) {
     ctx.set_fonts(crate::settings::fonts());
-    let mut codes = vec![i18n::code()];
-    let spoken = &cfg.transcription.language;
-    if spoken != "auto" && !spoken.is_empty() {
-        codes.push(spoken.clone());
-    }
-    codes.extend(cfg.transcription.spoken_languages.iter().cloned());
-    codes.dedup();
-    for c in codes {
-        if let Some(path) = i18n::font_files(&c).into_iter().find(|p| p.exists()) {
-            if let Ok(bytes) = std::fs::read(&path) {
-                let key = path.to_string_lossy().into_owned();
-                ctx.add_font(egui::FontInsert::new(
-                    &key,
-                    egui::FontData::from_owned(bytes),
-                    [egui::FontFamily::Proportional, crate::settings::medium()].map(|family| egui::InsertFontFamily { family, priority: egui::FontPriority::Lowest }).to_vec(),
-                ));
-            }
-        }
-    }
+    // What you speak says which form of a Chinese character to show.
+    let t = &cfg.transcription;
+    let shared = |c: &&String| matches!(c.as_str(), "zh" | "zh-TW" | "ja" | "ko");
+    let code = std::iter::once(&t.language).chain(&t.spoken_languages).find(shared).cloned().unwrap_or_else(i18n::code);
+    crate::settings::system_fonts(ctx, &code);
 }
 
 /// `hasty overlay`: the pill window, driven by the tray over stdin.
@@ -351,6 +337,7 @@ pub fn child_main() -> i32 {
             // X11: out of the window manager's hands, or some give it the
             // focus and the text has nowhere to go.
             .with_override_redirect(true),
+        system_font_fallback: false,
         // The app you dictate into stays in front.
         #[cfg(target_os = "macos")]
         event_loop_builder: Some(Box::new(|b| {

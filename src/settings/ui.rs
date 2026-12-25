@@ -255,8 +255,15 @@ impl Weight for RichText {
     }
 }
 
-/// Inter for what it covers, then egui's fonts (symbols, emoji). The system's
-/// fonts for other scripts are added when the language needs them.
+/// Has egui ask the system for a font whenever text needs one that `fonts`
+/// lacks. `language` chooses between the forms of Chinese, Japanese and Korean
+/// characters.
+pub fn system_fonts(ctx: &egui::Context, language: &str) {
+    let provider = egui_system_font_provider::SystemFontProvider::new().with_locale(Some(language));
+    ctx.set_font_providers(vec![std::sync::Arc::new(provider)]);
+}
+
+/// Inter for what it covers, then egui's fonts (symbols, emoji).
 pub fn fonts() -> egui::FontDefinitions {
     let mut f = egui::FontDefinitions::default();
     f.font_data.insert("inter".into(), egui::FontData::from_static(include_bytes!("../../assets/fonts/Inter-Regular.ttf")).into()); // no-tr

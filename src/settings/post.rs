@@ -186,7 +186,6 @@ impl App {
             match rx.try_recv() {
                 Ok(r) => {
                     self.test_output = Some((r, at.elapsed().as_secs_f32()));
-                    self.new_text = true;
                     self.test_rx = None;
                 }
                 Err(_) => ctx.request_repaint_after(Duration::from_millis(100)),

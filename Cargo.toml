@@ -12,6 +12,8 @@ serde = { version = "1", features = ["derive"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "display", "serde", "std"] }
 toml_edit = "0.23"
 hound = "3.5"
+# Fonts of the system, for scripts that egui's and Inter lack.
+egui_system_font_provider = "0.38.1"
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "glow", "default_fonts", "x11", "wayland"] }
 serde_json = "1.0.157"
 # Only for its monochrome emoji fonts, which transcripts may need.

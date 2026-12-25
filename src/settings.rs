@@ -22,14 +22,14 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant, SystemTime};
 
-use eframe::egui::{self, vec2, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke};
+use eframe::egui::{self, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, RichText, Sense, Stroke};
 
 use crate::config::Config;
 use crate::{catalog, i18n, util};
 use footer::Check;
 use icons::Icon;
 #[cfg(unix)]
-pub use ui::{fonts, medium};
+pub use ui::{fonts, medium, system_fonts};
 use ui::{p, tr, trf, Weight, ACCENT, DANGER, GOOD, WARNING};
 
 pub const TITLE: &str = "hasty settings"; // no-tr
@@ -96,11 +96,6 @@ struct App {
     applied_language: String,
     /// The page the last frame showed.
     shown: Page,
-    /// Interface language whose font is loaded.
-    font_lang: String,
-    fonts: HashSet<String>,
-    font_codes: HashSet<String>,
-    all_fonts: bool,
     /// Which hotkey field waits for a key press.
     capturing: Option<&'static str>,
     /// Sees the keys this window does not, while a field captures.
@@ -155,8 +150,6 @@ struct App {
     name_draft: Option<String>,
     show_key: bool,
     models_quiet: bool,
-    /// There may be text in a script no font is loaded for.
-    new_text: bool,
     no_permission: bool,
     asked_permission: Instant,
     secure: crate::secure_input::Watch,
@@ -220,10 +213,6 @@ impl App {
             applied_theme: String::new(),
             applied_language: String::new(),
             shown: page,
-            font_lang: String::new(),
-            fonts: HashSet::new(),
-            font_codes: HashSet::new(),
-            all_fonts: false,
             capturing: None,
             capture: None,
             pressed: None,
@@ -259,7 +248,6 @@ impl App {
             show_key: false,
             models_rx: None,
             models_quiet: false,
-            new_text: true,
             no_permission: !(util::microphone_allowed() && util::accessibility_allowed()),
             asked_permission: Instant::now(),
             secure: Default::default(),
@@ -357,47 +345,6 @@ impl App {
         if h != self.history_mtime {
             self.history_mtime = h;
             self.reload_history();
-        }
-    }
-
-    /// Loads the system fonts the interface language needs, and all of them
-    /// when `all` (for the language list, which shows every native name).
-    fn load_fonts(&mut self, ctx: &egui::Context, all: bool) {
-        let code = i18n::code();
-        if self.font_lang == code && !(all && !self.all_fonts) {
-            return;
-        }
-        self.font_lang = code.clone();
-        let codes: Vec<String> = if all {
-            self.all_fonts = true;
-            i18n::CODES.iter().map(|c| c.to_string()).collect()
-        } else {
-            vec![code]
-        };
-        self.add_fonts(ctx, codes.iter().map(String::as_str));
-    }
-
-    fn add_fonts<'a>(&mut self, ctx: &egui::Context, codes: impl Iterator<Item = &'a str>) {
-        for c in codes {
-            if !self.font_codes.insert(c.into()) {
-                continue;
-            }
-            for path in i18n::font_files(c) {
-                if !path.exists() {
-                    continue;
-                }
-                let key = path.to_string_lossy().into_owned();
-                if self.fonts.insert(key.clone()) {
-                    if let Ok(bytes) = std::fs::read(&path) {
-                        ctx.add_font(egui::FontInsert::new(
-                            &key,
-                            egui::FontData::from_owned(bytes),
-                            [FontFamily::Proportional, ui::medium()].map(|family| egui::InsertFontFamily { family, priority: egui::FontPriority::Lowest }).to_vec(),
-                        ));
-                    }
-                }
-                break;
-            }
         }
     }
 
@@ -675,14 +622,7 @@ impl eframe::App for App {
         if self.applied_language != self.cfg.app.language {
             self.applied_language = self.cfg.app.language.clone();
             i18n::init(&self.applied_language);
-        }
-        self.load_fonts(&ctx, false);
-        if std::mem::take(&mut self.new_text) {
-            let mut scripts: std::collections::BTreeSet<&str> = self.history.iter().flat_map(|e| i18n::scripts_in(&e.text)).collect();
-            if let Some((Ok(t) | Err(t), _)) = &self.test_output {
-                scripts.extend(i18n::scripts_in(t));
-            }
-            self.add_fonts(&ctx, scripts.into_iter());
+            ui::system_fonts(&ctx, &i18n::code());
         }
         // What waits for an answer ends with its page.
         if self.shown != self.page {
@@ -824,6 +764,8 @@ pub fn run(page: Option<&str>) {
             .with_inner_size([940.0, 700.0])
             .with_min_inner_size([720.0, 460.0])
             .with_drag_and_drop(true),
+        // The panel adds its own, which knows its language.
+        system_font_fallback: false,
         ..Default::default()
     };
     let creator: eframe::AppCreator = Box::new(move |cc| {
