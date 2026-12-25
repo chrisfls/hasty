@@ -44,6 +44,11 @@ fn converter(cfg: BuiltinConfig) -> Option<&'static OpenCC> {
         .as_ref()
 }
 
+/// Mandarin or Cantonese, by language code.
+pub fn is_chinese(code: &str) -> bool {
+    matches!(code.split('-').next(), Some("zh" | "yue"))
+}
+
 /// The script a locale names, as Handy guesses it for onboarding
 /// ("zh-Hant-US" → traditional_tw), if the locale is Chinese.
 pub fn script_for_locale(locale: &str) -> Option<&'static str> {

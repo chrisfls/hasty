@@ -2,6 +2,7 @@
 
 use eframe::egui::{self, RichText};
 
+use super::icons;
 use super::ui::{self, tr, trf, ACCENT, CTRL_W, DANGER};
 use super::App;
 use crate::catalog;
@@ -35,7 +36,6 @@ impl App {
             if self.cfg.post_process.enabled {
                 self.hotkey(ui, "post", "Post-Processing Hotkey", "Optional: A dedicated hotkey that always applies AI post-processing to your transcription.");
             }
-            self.hotkey(ui, "cancel", "Cancel Shortcut", "The keyboard shortcut to cancel the current recording.");
             let h = &mut self.cfg.hotkeys;
             ui::row(ui, "Shortcut Behavior", "Choose how the transcribe shortcut starts and stops recording.", |ui| {
                 ui::segmented(ui, &mut h.mode, &[
@@ -50,61 +50,119 @@ impl App {
                 _ => "Hold to record or tap to toggle",
             };
             ui::note(ui, explain);
-            if h.implementation == "register_hotkey" && h.mode != "toggle" {
+            if cfg!(windows) && h.implementation == "register_hotkey" && h.mode != "toggle" {
                 ui::note(ui, "This keyboard implementation can't see key releases, so the shortcut toggles.");
             }
-            ui.add_space(6.0);
+            ui.add_space(4.0);
+            self.hotkey(ui, "cancel", "Cancel Shortcut", "The keyboard shortcut to cancel the current recording.");
         });
     }
 
-    /// The languages you speak, as removable chips plus a searchable "Add".
+    /// The languages you speak, and the script for those of Chinese.
     fn languages_card(&mut self, ui: &mut egui::Ui) {
+        const LABEL: &str = "Preferred Languages";
+        const HELP: &str = "The languages you speak. hasty uses them to recommend models.";
         let rec = self.recommendable_languages();
         ui::card(ui, "Languages", |ui| {
-            ui::row_wide(ui, "Preferred Languages", "The languages you speak. hasty uses them to recommend models.", |ui| {
-                self.language_list(ui, &rec);
-            });
+            // On the row, as Handy's, while they fit there.
+            let names: usize = self.cfg.transcription.spoken_languages.iter().map(|l| lang_label(l).chars().count() + 6).sum();
+            if names <= 44 {
+                ui::row(ui, LABEL, HELP, |ui| self.language_chips(ui, &rec, true));
+                self.weak_languages(ui, &rec);
+            } else {
+                ui::row_wide(ui, LABEL, HELP, |ui| self.language_list(ui, &rec));
+            }
+            // Only for who speaks Chinese, or already chose a script.
+            let t = &mut self.cfg.transcription;
+            if t.chinese_script != "as_transcribed" || t.spoken_languages.iter().any(|l| crate::chinese::is_chinese(l)) {
+                ui::row(
+                    ui,
+                    "Chinese Script",
+                    "Writes Mandarin and Cantonese transcriptions in Simplified characters, or in Traditional characters as written in Taiwan or Hong Kong. Other languages are left unchanged.",
+                    |ui| {
+                        ui::choice(
+                            ui,
+                            "zh",
+                            &mut t.chinese_script,
+                            &[
+                                ("as_transcribed", "As Transcribed"),
+                                ("simplified", "Simplified"),
+                                ("traditional_tw", "Traditional (Taiwan)"),
+                                ("traditional_hk", "Traditional (Hong Kong)"),
+                            ],
+                        );
+                    },
+                );
+            }
         });
     }
 
-    /// Chips for `transcription.spoken_languages`, used here and in the welcome.
+    /// The languages on lines of their own, also used in the welcome.
     pub(super) fn language_list(&mut self, ui: &mut egui::Ui, rec: &[String]) {
+        ui.horizontal_wrapped(|ui| self.language_chips(ui, rec, false));
+        self.weak_languages(ui, rec);
+    }
+
+    fn weak_languages(&self, ui: &mut egui::Ui, rec: &[String]) {
+        let weak: Vec<String> = self.cfg.transcription.spoken_languages.iter().filter(|l| !rec.contains(l)).map(|l| lang_label(l)).collect();
+        if !weak.is_empty() {
+            let text = trf("No model recognizes {{languages}} well yet.", &[("languages", &weak.join(", "))]);
+            ui::wrapped(ui, RichText::new(text).small().color(ui::ink(ui, DANGER)), false);
+            ui.add_space(6.0);
+        }
+    }
+
+    /// Removable chips for `transcription.spoken_languages` and a searchable
+    /// "Add". `at_end` fills a line from its end, with a bare plus.
+    fn language_chips(&mut self, ui: &mut egui::Ui, rec: &[String], at_end: bool) {
         let spoken = &mut self.cfg.transcription.spoken_languages;
+        let q = &mut self.pref_search;
         let mut remove = None;
-        ui.horizontal_wrapped(|ui| {
-            for (i, l) in spoken.iter().enumerate() {
-                let name = lang_label(l);
+        let mut chips = |ui: &mut egui::Ui, spoken: &[String]| {
+            let n = spoken.len();
+            for k in 0..n {
+                let i = if at_end { n - 1 - k } else { k };
+                let name = lang_label(&spoken[i]);
                 if ui::removable_chip(ui, &name, trf("Remove {{language}}", &[("language", &name)])) {
                     remove = Some(i);
                 }
             }
-            let q = &mut self.pref_search;
-            let label = if spoken.is_empty() { tr("Search languages") } else { tr("Add another") };
-            egui::ComboBox::from_id_salt("add_language").selected_text(format!("+ {label}")).width(200.0).height(340.0).show_ui(ui, |ui| {
-                let r = ui.add(egui::TextEdit::singleline(q).hint_text(tr("Search languages")).desired_width(f32::INFINITY));
-                if !r.has_focus() && q.is_empty() {
-                    r.request_focus();
+        };
+        if !at_end {
+            chips(ui, spoken);
+        }
+        let label = if spoken.is_empty() { tr("Search languages") } else { tr("Add another") };
+        let bare = at_end && !spoken.is_empty();
+        let shown = if bare { String::new() } else { format!("+ {label}") };
+        let combo = if bare {
+            egui::ComboBox::from_id_salt("add_language").width(20.0).icon(|ui, rect, v, _| ui::paint_icon(ui, rect.center(), 15.0, icons::PLUS, v.fg_stroke.color))
+        } else {
+            ui::combo("add_language").width(200.0)
+        };
+        let r = combo.selected_text(shown).height(340.0).show_ui(ui, |ui| {
+            ui.set_min_width(220.0);
+            let r = ui::label(ui.add(egui::TextEdit::singleline(q).hint_text(tr("Search languages")).desired_width(f32::INFINITY)), Some(tr("Search languages")));
+            if !r.has_focus() && q.is_empty() {
+                r.request_focus();
+            }
+            let hits: Vec<&String> = rec.iter().filter(|c| !spoken.contains(c) && matches(c, q)).collect();
+            if hits.is_empty() {
+                ui.label(RichText::new(trf("No language matches “{{query}}”", &[("query", q)])).weak());
+            }
+            for code in hits {
+                if ui.selectable_label(false, lang_label(code)).clicked() {
+                    spoken.push(code.clone());
+                    q.clear();
                 }
-                let mut shown = 0;
-                let hits: Vec<&String> = rec.iter().filter(|c| !spoken.contains(c) && matches(c, q)).collect();
-                for code in hits {
-                    if ui.selectable_label(false, lang_label(code)).clicked() {
-                        spoken.push(code.clone());
-                        q.clear();
-                    }
-                    shown += 1;
-                }
-                if shown == 0 {
-                    ui.label(RichText::new(trf("No language matches “{{query}}”", &[("query", q)])).weak());
-                }
-            });
+            }
         });
+        ui::named(&r.response, &label);
+        r.response.on_hover_text(label);
+        if at_end {
+            chips(ui, spoken);
+        }
         if let Some(i) = remove {
             spoken.remove(i);
-        }
-        let weak: Vec<String> = spoken.iter().filter(|l| !rec.contains(l)).map(|l| lang_label(l)).collect();
-        if !weak.is_empty() {
-            ui.label(RichText::new(trf("No model recognizes {{languages}} well yet.", &[("languages", &weak.join(", "))])).small().color(DANGER));
         }
     }
 
@@ -157,7 +215,7 @@ impl App {
             if let Some(dl) = self.downloads.get(&d.id) {
                 let frac = if dl.total > 0 { dl.received() as f32 / dl.total as f32 } else { 0.0 };
                 ui.add(egui::ProgressBar::new(frac.min(1.0)).desired_width(CTRL_W).text(format!("{:.0}%", frac * 100.0)));
-                if ui::icon_button(ui, "×", tr("Stop downloading the language detector")).clicked() { // no-tr
+                if ui::icon_button(ui, icons::CLOSE, tr("Stop downloading the language detector")).clicked() {
                     if let Some(dl) = self.downloads.remove(&d.id) {
                         dl.cancel();
                     }
@@ -181,8 +239,9 @@ impl App {
             }
         };
         let q = &mut self.lang_search;
-        egui::ComboBox::from_id_salt("model_language").selected_text(lang_label(&active)).width(CTRL_W).height(360.0).show_ui(ui, |ui| {
-            let r = ui.add(egui::TextEdit::singleline(q).hint_text(tr("Search languages...")).desired_width(f32::INFINITY));
+        let shown = lang_label(&active);
+        let r = ui::combo("model_language").selected_text(&shown).width(CTRL_W).height(360.0).show_ui(ui, |ui| {
+            let r = ui::label(ui.add(egui::TextEdit::singleline(q).hint_text(tr("Search languages...")).desired_width(f32::INFINITY)), Some(tr("Search languages...")));
             if !r.has_focus() && q.is_empty() {
                 r.request_focus();
             }
@@ -214,6 +273,7 @@ impl App {
                 ui.label(RichText::new(tr("No languages found")).weak());
             }
         });
+        ui::named(&r.response, &shown);
     }
 
     fn sound_card(&mut self, ui: &mut egui::Ui) {
@@ -227,26 +287,28 @@ impl App {
             if channels > 1 {
                 ui::row(ui, "Input Channel", "Select which input channel to record from. Use this if your audio interface has multiple inputs.", |ui| {
                     let label = |n: u16| if n == 0 { tr("Average all channels") } else { trf("Channel {{n}}", &[("n", &n.to_string())]) };
-                    egui::ComboBox::from_id_salt("channel").selected_text(label(a.channel)).width(CTRL_W).show_ui(ui, |ui| {
+                    let shown = label(a.channel);
+                    let r = ui::combo("channel").selected_text(&shown).width(CTRL_W).show_ui(ui, |ui| {
                         for n in 0..=channels {
                             ui.selectable_value(&mut a.channel, n, label(n));
                         }
                     });
+                    ui::named(&r.response, &shown);
                 });
             }
+            ui::toggle(ui, "Mute While Recording", "Mute system audio during recording", &mut a.mute_while_recording);
             ui::toggle(ui, "Audio Feedback", "Play sound when recording starts and stops", &mut f.sounds);
-            if f.sounds {
+            ui.add_enabled_ui(f.sounds, |ui| {
                 ui::row(ui, "Output Device", "Select your preferred audio output device for feedback sounds", |ui| {
                     device_combo(ui, "out", &mut a.output_device, outs)
                 });
                 ui::row(ui, "Volume", "Adjust the volume of audio feedback sounds", |ui| {
-                    if ui::icon_button(ui, "▶", tr("Play")).clicked() { // no-tr
+                    if ui::icon_button(ui, icons::PLAY, tr("Play")).clicked() {
                         crate::sound::preview(f, &a.output_device);
                     }
-                    let pct = format!("{:.0}%", f.volume * 100.0);
-                    ui::slider(ui, &mut f.volume, 0.0..=1.0, pct);
+                    ui::slider(ui, &mut f.volume, 0.0..=1.0, 0.01, None, |v| format!("{:.0}%", v * 100.0));
                 });
-            }
+            });
         });
     }
 }
@@ -254,13 +316,14 @@ impl App {
 /// A device drop-down whose first entry is the system default ("").
 pub(super) fn device_combo(ui: &mut egui::Ui, id: &str, value: &mut String, devices: &[String]) {
     let shown = if value.is_empty() { tr("Default") } else { value.clone() };
-    egui::ComboBox::from_id_salt(id).selected_text(shown).width(CTRL_W).show_ui(ui, |ui| {
+    let r = ui::combo(id).selected_text(&shown).width(CTRL_W).show_ui(ui, |ui| {
         ui.selectable_value(value, String::new(), tr("Default"));
         for d in devices {
             ui.selectable_value(value, d.clone(), d);
         }
         if !value.is_empty() && !devices.contains(value) {
-            ui.selectable_value(value, value.clone(), RichText::new(format!("{value} ({})", tr("not connected"))).color(ACCENT));
+            ui.selectable_value(value, value.clone(), RichText::new(format!("{value} ({})", tr("not connected"))).color(ui::ink(ui, ACCENT)));
         }
     });
+    ui::named(&r.response, &shown);
 }

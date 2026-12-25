@@ -97,6 +97,15 @@ pub fn is_clamshell() -> bool {
     }
 }
 
+/// Whether this is a Mac with a battery, and so a lid (Handy's check).
+pub fn is_laptop() -> bool {
+    static LAPTOP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LAPTOP.get_or_init(|| {
+        cfg!(target_os = "macos")
+            && std::process::Command::new("pmset").args(["-g", "batt"]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("InternalBattery"))
+    })
+}
+
 /// The microphone to use now: the clamshell one while the lid is closed.
 pub fn wanted_device(a: &crate::config::Audio) -> String {
     if !a.clamshell_microphone.is_empty() && is_clamshell() {

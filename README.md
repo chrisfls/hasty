@@ -69,6 +69,7 @@ with the system. To uninstall, delete those two paths.
   for dictation. Turn on Experimental Features under Advanced, then set it under Experimental.
 - `Escape` while recording, transcribing or post-processing: cancel.
 - Tray menu or `hasty settings`: the settings panel, in Handy's 29 languages, light or dark.
+- `Ctrl+Shift+D` in the settings panel (`Cmd+Shift+D` on macOS) shows the Debug page, as in Handy.
 - Settings live in `config.toml`, reloaded on save: `%APPDATA%\hasty` on Windows,
   `~/.config/hasty` on Linux, `~/Library/Application Support/hasty` on macOS.
   `hasty config path` prints it.
@@ -121,3 +122,9 @@ scripts, plus the `.sha256` file that `install.ps1` checks.
 
 `tools/package.sh` does the same on Linux and macOS: `dist/hasty-v<version>-<os>-<arch>.tar.gz`
 with `bin/hasty` and `share/hasty/`, and its `.sha256` file.
+
+## Third-party parts
+
+The panel's text is set in [Inter](https://rsms.me/inter/) (SIL Open Font License, in
+`assets/fonts/Inter-LICENSE.txt`) and its icons are [Lucide](https://lucide.dev)'s (ISC, in
+`src/settings/icons.rs`), the set Handy uses.

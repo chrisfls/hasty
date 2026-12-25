@@ -4,9 +4,10 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use eframe::egui::{self, vec2, Align, Color32, RichText};
+use eframe::egui::{self, Align, Color32, RichText};
 
-use super::ui::{self, tr, trf, ACCENT, DANGER};
+use super::icons;
+use super::ui::{self, tr, trf, Weight, ACCENT, DANGER};
 use super::{App, FileState, Job, QueuedFile};
 use crate::{decode, history, util};
 
@@ -93,10 +94,10 @@ impl App {
     pub(super) fn page_history(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let picking = self.picker_rx.is_some();
-            if ui.add_enabled(!picking, egui::Button::new(RichText::new(format!("📂 {}", tr("Transcribe File"))).color(Color32::WHITE).strong()).fill(ACCENT)).clicked() {
+            if ui::button(ui, !picking, icons::AUDIO, "Transcribe File", true).clicked() {
                 self.picker_rx = Some(spawn(pick_files));
             }
-            if ui.button(tr("Open Recordings Folder")).clicked() {
+            if ui::button(ui, true, icons::FOLDER, "Open Recordings Folder", false).clicked() {
                 let dir = history::recordings_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 util::open_path(&dir);
@@ -104,7 +105,7 @@ impl App {
             if !self.history.is_empty() {
                 ui.with_layout(ui::trail(Align::Center), |ui| {
                     if self.confirm_delete.as_deref() == Some("\u{0}history") {
-                        if ui.add(egui::Button::new(RichText::new(tr("Clear")).color(Color32::WHITE)).fill(DANGER)).clicked() {
+                        if ui.add(egui::Button::new(RichText::new(tr("Clear")).color(Color32::WHITE)).fill(ui::DANGER_FILL)).clicked() {
                             history::clear();
                             self.history = history::entries();
                             self.starred = history::starred();
@@ -113,7 +114,7 @@ impl App {
                         if ui.button(tr("Cancel")).clicked() {
                             self.confirm_delete = None;
                         }
-                        ui.label(RichText::new(tr("Delete every entry except saved ones?")).small().color(DANGER));
+                        ui.label(RichText::new(tr("Delete every entry except saved ones?")).small().color(ui::ink(ui, DANGER)));
                     } else if ui::danger_button(ui, "Clear") {
                         self.confirm_delete = Some("\u{0}history".into());
                     }
@@ -129,7 +130,8 @@ impl App {
         if self.history.is_empty() {
             ui.add_space(30.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("🕘").size(34.0).color(ui::weak(ui))); // no-tr
+                let c = ui::weak(ui);
+                ui::icon(ui, icons::HISTORY, 34.0, c);
                 ui.add_space(6.0);
                 ui.label(RichText::new(tr("No transcriptions yet. Start recording to build your history!")).color(ui::weak(ui)));
             });
@@ -150,31 +152,33 @@ impl App {
             ui::panel_frame(ui).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(friendly_time(time)).small().strong().color(ui::weak(ui)));
+                    ui.label(RichText::new(friendly_time(time)).small().medium().color(ui::weak(ui)));
                     if let Some(f) = &entry.file {
-                        ui.label(RichText::new(format!("🎵 {f}")).small().color(ui::weak(ui))); // no-tr
+                        let c = ui::weak(ui);
+                        ui::icon(ui, icons::AUDIO, 14.0, c);
+                        ui.label(RichText::new(f).small().color(c));
                     }
                     ui.with_layout(ui::trail(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        if ui::icon_button(ui, "🗑", tr("Delete entry")).clicked() { // no-tr
+                        if ui::icon_button(ui, icons::TRASH, tr("Delete entry")).clicked() {
                             act = Some(("delete", time.clone()));
                         }
                         if let Some(r) = &rec {
                             if busy {
                                 ui.add(egui::Spinner::new()).on_hover_text(tr("Transcribing..."));
-                            } else if ui.add_enabled(self.job.is_none(), egui::Button::new(RichText::new("⟳").size(15.0)).frame(false).min_size(vec2(26.0, 26.0))).on_hover_text(tr("Re-transcribe")).clicked() { // no-tr
+                            } else if ui::icon_button_if(ui, self.job.is_none(), icons::RESET, tr("Re-transcribe")).clicked() {
                                 act = Some(("retry", time.clone()));
                             }
-                            if ui::icon_button(ui, "▶", tr("Play")).clicked() { // no-tr
+                            if ui::icon_button(ui, icons::PLAY, tr("Play")).clicked() {
                                 crate::sound::play_file(r, &self.cfg.audio.output_device);
                             }
                         }
-                        if ui::icon_button(ui, "📋", tr("Copy transcription to clipboard")).clicked() { // no-tr
+                        if ui::icon_button(ui, icons::COPY, tr("Copy transcription to clipboard")).clicked() {
                             ui.ctx().copy_text(text.clone());
                         }
-                        let (star, tip) = if starred { ("★", tr("Remove from saved")) } else { ("☆", tr("Save transcription")) }; // no-tr
-                        let b = egui::Button::new(RichText::new(star).size(16.0).color(if starred { ACCENT } else { ui::weak(ui) })).frame(false).min_size(vec2(26.0, 26.0));
-                        if ui.add(b).on_hover_text(tip).clicked() {
+                        let tip = if starred { tr("Remove from saved") } else { tr("Save transcription") };
+                        let tint = starred.then(|| ui::p(ui).link);
+                        if ui::icon_button_tinted(ui, true, if starred { icons::STAR } else { icons::STAR }, tip, tint).clicked() {
                             act = Some(("star", time.clone()));
                         }
                     });
@@ -191,7 +195,7 @@ impl App {
                 }
                 if long {
                     let label = if open { tr("Show less") } else { tr("Show more") };
-                    if ui.add(egui::Button::new(RichText::new(label).small().color(ACCENT)).frame(false)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(label).small().color(ui::ink(ui, ACCENT))).frame(false)).clicked() {
                         act = Some(("fold", time.clone()));
                     }
                 }
@@ -237,9 +241,10 @@ impl App {
                     ui.separator();
                 }
                 ui.horizontal(|ui| {
-                    ui.label("🎵"); // no-tr
+                    let c = ui::weak(ui);
+                    ui::icon(ui, icons::AUDIO, 18.0, c);
                     ui::column(ui, |ui| {
-                        ui.label(RichText::new(file_name(&q.path)).strong());
+                        ui.label(RichText::new(file_name(&q.path)).medium());
                         match &q.state {
                             FileState::Waiting => {
                                 ui.label(RichText::new(tr("Waiting to transcribe")).small().color(ui::weak(ui)));
@@ -251,15 +256,15 @@ impl App {
                                 });
                             }
                             FileState::Failed(e) => {
-                                ui.label(RichText::new(tr("Transcription failed. Please try again.")).small().color(DANGER)).on_hover_text(e);
+                                ui.label(RichText::new(tr("Transcription failed. Please try again.")).small().color(ui::ink(ui, DANGER))).on_hover_text(e);
                             }
                         }
                     });
                     ui.with_layout(ui::trail(Align::Center), |ui| {
-                        if !matches!(q.state, FileState::Running) && ui::icon_button(ui, "×", tr("Cancel transcription")).clicked() { // no-tr
+                        if !matches!(q.state, FileState::Running) && ui::icon_button(ui, icons::CLOSE, tr("Cancel transcription")).clicked() {
                             remove = Some(i);
                         }
-                        if matches!(q.state, FileState::Failed(_)) && ui::icon_button(ui, "⟳", tr("Re-transcribe")).clicked() { // no-tr
+                        if matches!(q.state, FileState::Failed(_)) && ui::icon_button(ui, icons::RESET, tr("Re-transcribe")).clicked() {
                             retry = Some(i);
                         }
                     });

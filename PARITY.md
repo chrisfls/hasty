@@ -15,7 +15,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | Shortcuts (transcribe, post-process, cancel) | `hotkeys.*` | 🟡 | One key with any of Ctrl, Shift, Alt and Win. Not a modifier alone, `fn`, or the left or right modifier only |
 | Shortcut activation (hold / toggle / both) | `hotkeys.mode` | ✅ | |
 | Hold threshold | `hotkeys.hold_threshold_ms` | ✅ | Debug page, as in Handy |
-| Keyboard implementation | `hotkeys.implementation` | 🟡 | `hook`, `register_hotkey`, `none`. `register_hotkey` only toggles; Handy's Tauri one also holds to talk |
+| Keyboard implementation | `hotkeys.implementation` | 🟡 | On the Advanced page while experimental features are on, as in Handy. `hook`, `register_hotkey`, `none`. `register_hotkey` only toggles; Handy's Tauri one also holds to talk |
 | Spoken language | `transcription.language` | ✅ | The model's own languages, with Handy's "Auto" rules |
 | Translate to English | `transcription.translate_to_english` | ✅ | With models that translate; speech already in English is transcribed. Such models do not stream while translating |
 | Preferred languages | `transcription.spoken_languages` | ✅ | Drive model recommendations and auto-detect |
@@ -37,10 +37,10 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | Microphone | `audio.microphone` | ✅ | |
 | Input channel | `audio.channel` | ✅ | |
 | Clamshell microphone | `audio.clamshell_microphone` | ✅ | Takes effect on macOS, as in Handy |
-| Always-on microphone | `audio.always_on` | ✅ | |
+| Always-on microphone | `audio.always_on` | ✅ | Debug page, as in Handy |
 | Keep the stream open between takes | `audio.keep_open` | ✅ | |
 | AirPods mode | `audio.airpods_mode` | ✅ | macOS, as in Handy: plays silence to a Bluetooth headset while recording so it stays in its microphone profile |
-| Mute while recording | `audio.mute_while_recording` | ✅ | |
+| Mute while recording | `audio.mute_while_recording` | ✅ | General page, as in Handy |
 | Extra recording buffer | `audio.extra_buffer_ms` | ✅ | |
 | Audio feedback, volume | `feedback.sounds`, `feedback.volume` | ✅ | |
 | Sound theme (marimba / pop / custom) | `feedback.sound_theme`, `custom_*` | ✅ | |
@@ -67,10 +67,10 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 
 | Handy | hasty | Status | Notes |
 |---|---|---|---|
-| VAD on or off | `transcription.vad` | ✅ | hasty adds `vad_threshold` |
+| VAD on or off | `transcription.vad` | ✅ | hasty adds `vad_threshold`, on its Experimental page |
 | VAD backend (Silero / Earshot) | `transcription.vad_backend` | ✅ | Behind the experimental toggle, as in Handy. `vad_threshold` applies to both |
 | Long-form chunking | `transcription.chunk_long_audio` | ✅ | hasty also transcribes each finished chunk while you still speak, on the models that take long audio in chunks |
-| Filler word removal and custom fillers | `transcription.remove_filler_words`, `custom_filler_words` | 🟡 | Custom fillers add to the built-in ones; Handy's replace them |
+| Filler word removal and custom fillers | `transcription.remove_filler_words`, `custom_filler_words` | 🟡 | Custom fillers add to the built-in ones; Handy's replace them, and have no control in its panel. hasty's are on its Experimental page |
 | Custom words | `transcription.custom_words` | ✅ | |
 | Word correction threshold | `transcription.word_correction_threshold` | ✅ | |
 | Append trailing space | `transcription.append_trailing_space` | ✅ | |
@@ -84,7 +84,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | Clipboard handling | `output.clipboard` | ✅ | |
 | Paste delays (before, after) | `output.paste_delay_ms`, `paste_delay_after_ms` | ✅ | |
 | Reliable paste | `output.reliable_paste` | ✅ | Windows and macOS, as in Handy: restores the clipboard after the app reads it |
-| Auto-submit and its key | `output.auto_submit`, `auto_submit_key` | ✅ | Enter, Ctrl+Enter, Shift+Enter, Win+Enter |
+| Auto-submit and its key | `output.auto_submit`, `auto_submit_key` | ✅ | Enter, Ctrl+Enter and Win+Enter (Cmd+Enter on macOS); hasty adds Shift+Enter |
 | Typing tool (wtype, ydotool, dotool, xdotool) | `output.typing_tool` | ✅ | Linux, for the Direct method |
 
 ## Post-processing
@@ -112,7 +112,9 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 
 | Handy | hasty | Status | Notes |
 |---|---|---|---|
-| Log level | `app.log_level` | ✅ | |
+| Log level | `app.log_level` | ✅ | The same five. `trace` adds what the speech engine prints |
+| Debug mode | `app.debug_mode` | ✅ | Ctrl+Shift+D (Cmd+Shift+D on macOS) shows the Debug page, as in Handy |
+| Screen readers and keyboard use | panel | ✅ | Every control has a name for screen readers and shows its focus |
 | Open log and data folders | panel, `hasty log path`, `hasty config path` | ✅ | |
 | Live log viewer | panel, `hasty log -f` | ✅ | |
 | Keyboard diagnostic | panel, `hasty diagnose` | 🟡 | Windows only; Handy shows it on macOS only. On Linux and macOS hasty registers its shortcuts with the system, with no hook to check |
@@ -162,5 +164,13 @@ Behaviour that differs:
 - Notices, such as "Failed to Paste Text", go away after a few seconds. Handy keeps some until you close them.
 
 Handy has no match for the translate shortcut, `hotkeys.transcribe_translate`, and its own model, `engine.translate_model`. hasty's own features stay out of Handy's pages: they have an Experimental page, in the sidebar while `app.experimental` is on.
+
+The panel follows Handy's order of pages, groups and rows. It keeps these choices of its own:
+
+- The post-processing shortcut is with the other shortcuts, on the General page, as well as on Post Process.
+- Post Process is always in the sidebar, with a diagram of what will run and a place to try it. Handy shows it once post-processing is on.
+- Hardware Acceleration and Limit Auto to My Languages are in Advanced's Transcription group. Handy puts them under Experimental.
+- A choice of two or three is a row of buttons, not a list to open.
+- The Debug page can open `config.toml`, update the model list and reset every setting.
 
 Done is not tested everywhere: see the README for what has run on each system.

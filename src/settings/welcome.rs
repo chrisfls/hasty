@@ -9,14 +9,18 @@ use eframe::egui::{self, vec2, Align, Color32, CornerRadius, Margin, RichText, S
 
 use super::general::lang_label;
 use super::models::{grade_badge, speed_bars};
-use super::ui::{self, tr, trf, ACCENT, DANGER, GOOD};
+use super::ui::{self, tr, trf, Weight, ACCENT, DANGER, GOOD};
 use super::{App, Page};
 use crate::{catalog, i18n, util};
 
 const W: f32 = 560.0;
 
+/// The screens Debug can preview.
+pub(super) const SCREENS: [(Step, &str); 5] =
+    [(Step::Languages, "Languages"), (Step::Permission, "Permissions"), (Step::Model, "Speech model"), (Step::Try, "Give it a try!"), (Step::Done, "You're all set")];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Step {
+pub(super) enum Step {
     Languages,
     Permission,
     Model,
@@ -82,9 +86,14 @@ fn plain(s: &str, keys: &str) -> String {
 }
 
 impl App {
-    pub(super) fn open_welcome(&mut self, preview: bool) {
+    /// Previews one screen, or runs the whole welcome for real.
+    pub(super) fn open_welcome(&mut self, preview: Option<Step>) {
         let from = if self.page == Page::Welcome { Page::General } else { self.page };
-        self.start_welcome(preview, from);
+        self.start_welcome(preview.is_some(), from);
+        if let (Some(step), Some(w)) = (preview, &mut self.welcome) {
+            w.ask_mic |= step == Step::Permission;
+            w.step = w.steps().iter().position(|s| *s == step).unwrap_or(0);
+        }
         self.page = Page::Welcome;
         self.capturing = None;
     }
@@ -181,7 +190,7 @@ impl App {
     }
 
     fn heading(ui: &mut egui::Ui, title: &str, sub: &str) {
-        ui.label(RichText::new(title).size(26.0).strong());
+        ui.label(RichText::new(title).size(26.0).medium());
         ui.add_space(4.0);
         if !sub.is_empty() {
             ui.label(RichText::new(sub).size(15.0).color(ui::weak(ui)));
@@ -204,7 +213,7 @@ impl App {
                     Step::Done => tr("Done"),
                     _ => tr("Continue"),
                 };
-                let b = egui::Button::new(RichText::new(label).strong().color(Color32::WHITE)).fill(ACCENT).min_size(vec2(130.0, 36.0));
+                let b = egui::Button::new(RichText::new(label).medium().color(Color32::WHITE)).fill(ui::FILL).min_size(vec2(130.0, 36.0));
                 if ui.add_enabled(ok.is_ok(), b).clicked() {
                     next = true;
                 }
@@ -261,7 +270,7 @@ impl App {
             let desc = plain(&trf("Menus in <b>{{language}}</b>", &[("language", &shown)]), "");
             ui::row(ui, "App language", desc, |ui| {
                 let before = self.cfg.app.language.clone();
-                egui::ComboBox::from_id_salt("welcome-app-lang").selected_text(shown).width(ui::CTRL_W).height(360.0).show_ui(ui, |ui| {
+                ui::combo("welcome-app-lang").selected_text(shown).width(ui::CTRL_W).height(360.0).show_ui(ui, |ui| {
                     for c in i18n::CODES {
                         ui.selectable_value(&mut self.cfg.app.language, c.to_string(), i18n::native_name(c));
                     }
@@ -286,7 +295,7 @@ impl App {
         ui::card(ui, "", |ui| {
             ui::row(ui, "Microphone", "So hasty can hear you. Audio is turned into text on this computer and never uploaded.", |ui| {
                 if allowed {
-                    ui.label(RichText::new(format!("✔ {}", tr("Allowed"))).strong().color(GOOD));
+                    ui.label(RichText::new(format!("✔ {}", tr("Allowed"))).medium().color(ui::ink(ui, GOOD)));
                 } else {
                     if ui::accent_button(ui, "Open settings").clicked() {
                         util::open_microphone_settings();
@@ -349,7 +358,7 @@ impl App {
         }
         if !w.show_all && !curated.is_empty() {
             let n = (list.len() + curated.len()).to_string();
-            if ui.add(egui::Button::new(RichText::new(trf("Show all {{count}} models", &[("count", &n)])).color(ACCENT)).frame(false)).clicked() {
+            if ui.add(egui::Button::new(RichText::new(trf("Show all {{count}} models", &[("count", &n)])).color(ui::ink(ui, ACCENT))).frame(false)).clicked() {
                 w.show_all = true;
             }
         }
@@ -405,10 +414,10 @@ impl App {
                 let got = d.received();
                 let frac = if d.total > 0 { got as f32 / d.total as f32 } else { 0.0 };
                 if matches!(d.status(), catalog::Status::Verifying) {
-                    ui.label(RichText::new(trf("Checking {{name}}", &[("name", &e.name)])).strong());
+                    ui.label(RichText::new(trf("Checking {{name}}", &[("name", &e.name)])).medium());
                     ui::note(ui, "Making sure the download is complete");
                 } else {
-                    ui.label(RichText::new(trf("Downloading {{name}}", &[("name", &e.name)])).strong());
+                    ui.label(RichText::new(trf("Downloading {{name}}", &[("name", &e.name)])).medium());
                     let done = catalog::human_size(got);
                     let total = catalog::human_size(d.total);
                     ui::note(ui, trf("{{done}} of {{total}}", &[("done", &done), ("total", &total)]));
@@ -416,12 +425,12 @@ impl App {
                 ui.add(egui::ProgressBar::new(frac).desired_height(6.0).fill(ACCENT));
                 ui.ctx().request_repaint_after(Duration::from_millis(250));
             } else if e.installed() {
-                ui.label(RichText::new(format!("✔ {}", trf("{{name}} is ready", &[("name", &e.name)]))).strong().color(GOOD));
+                ui.label(RichText::new(format!("✔ {}", trf("{{name}} is ready", &[("name", &e.name)]))).medium().color(ui::ink(ui, GOOD)));
             } else if w.preview {
-                ui.label(RichText::new(trf("Downloading {{name}}", &[("name", &e.name)])).strong());
+                ui.label(RichText::new(trf("Downloading {{name}}", &[("name", &e.name)])).medium());
                 ui::note(ui, "Nothing you choose here is saved");
             } else {
-                ui.label(RichText::new(trf("{{name}} stopped downloading", &[("name", &e.name)])).strong().color(DANGER));
+                ui.label(RichText::new(trf("{{name}} stopped downloading", &[("name", &e.name)])).medium().color(ui::ink(ui, DANGER)));
                 ui::note(ui, "Retry picks up where it stopped");
             }
             ui.add_space(10.0);
@@ -443,7 +452,7 @@ impl App {
         };
         ui.horizontal_wrapped(|ui| {
             for (i, s) in steps.iter().enumerate() {
-                ui.label(RichText::new(format!("{}", i + 1)).strong().color(ACCENT));
+                ui.label(RichText::new(format!("{}", i + 1)).medium().color(ui::ink(ui, ACCENT)));
                 ui.label(s);
                 ui.add_space(8.0);
             }
@@ -458,8 +467,9 @@ impl App {
             .inner_margin(Margin::same(14))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(tr("Note")).small().strong().color(pl.weak));
-                ui.add(egui::TextEdit::multiline(&mut w.note).hint_text(tr("New note")).desired_rows(5).desired_width(f32::INFINITY).frame(egui::Frame::NONE));
+                ui.label(RichText::new(tr("Note")).small().medium().color(pl.weak));
+                let r = ui.add(egui::TextEdit::multiline(&mut w.note).hint_text(tr("New note")).desired_rows(5).desired_width(f32::INFINITY).frame(egui::Frame::NONE));
+                ui::label(r, Some(tr("New note")));
             });
         ui.add_space(8.0);
         let tip = if w.note.trim().is_empty() {
@@ -467,7 +477,7 @@ impl App {
         } else {
             tr("You got it! Give me five")
         };
-        ui.label(RichText::new(tip).color(if w.note.trim().is_empty() { ui::weak(ui) } else { GOOD }));
+        ui.label(RichText::new(tip).color(if w.note.trim().is_empty() { ui::weak(ui) } else { ui::ink(ui, GOOD) }));
         Ok(())
     }
 
@@ -532,7 +542,7 @@ fn model_card(ui: &mut egui::Ui, e: &catalog::Entry, line: &str, selected: bool,
                 }
                 ui::column(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&e.name).strong().size(15.0));
+                        ui.label(RichText::new(&e.name).medium().size(15.0));
                         if e.installed() {
                             ui::chip(ui, "Downloaded", GOOD);
                         }

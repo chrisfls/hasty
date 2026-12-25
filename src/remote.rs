@@ -292,11 +292,15 @@ impl Proc {
         let (said, serr) = (words.clone(), child.stderr.take().unwrap());
         std::thread::spawn(move || {
             for line in BufReader::new(serr).split(b'\n').map_while(Result::ok) {
+                let line = String::from_utf8_lossy(&line).trim().chars().take(300).collect::<String>();
+                if crate::util::tracing() && !line.is_empty() {
+                    log!("trace: {line}");
+                }
                 let mut w = said.lock().unwrap();
                 if w.len() == LAST_WORDS {
                     w.pop_front();
                 }
-                w.push_back(String::from_utf8_lossy(&line).trim().chars().take(300).collect::<String>());
+                w.push_back(line);
             }
         });
         Ok(Proc { child, tx, rx, cpu, words })

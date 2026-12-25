@@ -12,7 +12,9 @@ impl App {
         self.output_group(ui);
         self.transcription_group(ui);
         self.history_group(ui);
-        self.experimental_group(ui);
+        if self.cfg.app.experimental {
+            self.experimental_group(ui);
+        }
     }
 
     fn app_group(&mut self, ui: &mut egui::Ui) {
@@ -36,7 +38,7 @@ impl App {
             ui::row(
                 ui,
                 "Overlay",
-                "Choose the recording overlay: None hides it, Minimal shows a compact pill, Live shows transcription in real time as you speak (streaming-capable models only — look for the Streaming badge in the model picker). On Linux 'None' is recommended.",
+                "Choose the recording overlay: None hides it, Minimal shows a compact pill, Live shows your words while you speak, with the models marked Live preview.",
                 |ui| {
                     ui::segmented(ui, &mut f.overlay_style, &[("none", "None", ""), ("minimal", "Minimal", ""), ("live", "Live", "")]);
                 },
@@ -50,12 +52,14 @@ impl App {
                     ui::segmented(ui, &mut f.overlay_position, &[("bottom", "Bottom", ""), ("top", "Top", "")]);
                 });
             }
+            ui::toggle(ui, "Experimental Features", "Enable experimental features that are still in development.", &mut self.cfg.app.experimental);
         });
     }
 
     fn output_group(&mut self, ui: &mut egui::Ui) {
         let o = &mut self.cfg.output;
-        let clip = trf("Clipboard ({{modifier}}+V)", &[("modifier", "Ctrl")]); // no-tr
+        let clip = trf("Clipboard ({{modifier}}+V)", &[("modifier", if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" })]); // no-tr
+        let system_enter = if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Super+Enter" };
         ui::card(ui, "Output", |ui| {
             ui::row(
                 ui,
@@ -117,7 +121,7 @@ impl App {
                             ("off", "Off"),
                             ("enter", "Enter"),
                             ("ctrl_enter", "Ctrl+Enter"),
-                            ("super_enter", "Super+Enter"),
+                            ("super_enter", system_enter),
                             ("shift_enter", "Shift+Enter"), // no-tr
                         ],
                     );
@@ -156,12 +160,13 @@ impl App {
                     } else {
                         devices.iter().find(|(n, _)| *n == e.gpu_device).map(|(_, d)| d.clone()).unwrap_or_else(|| e.gpu_device.clone())
                     };
-                    egui::ComboBox::from_id_salt("gpu").selected_text(shown).width(CTRL_W).show_ui(ui, |ui| {
+                    let r = ui::combo("gpu").selected_text(&shown).width(CTRL_W).show_ui(ui, |ui| {
                         ui.selectable_value(&mut e.gpu_device, String::new(), tr("Auto"));
                         for (name, desc) in &devices {
                             ui.selectable_value(&mut e.gpu_device, name.clone(), desc);
                         }
                     });
+                    ui::named(&r.response, &shown);
                 });
             }
             ui::row(ui, "Unload Model", "Automatically free GPU/CPU memory when the model hasn't been used for the specified time", |ui| {
@@ -196,12 +201,6 @@ impl App {
                 "Filter silence from recordings. Streaming-capable models use a longer VAD tail; disabling VAD records raw audio.",
                 &mut t.vad,
             );
-            if t.vad {
-                ui::row(ui, "VAD Threshold", "Higher ignores more background noise.", |ui| {
-                    let shown = format!("{:.2}", t.vad_threshold);
-                    ui::slider(ui, &mut t.vad_threshold, 0.05..=0.95, shown);
-                });
-            }
             ui::toggle(
                 ui,
                 "Long Audio Chunking",
@@ -232,29 +231,7 @@ impl App {
                 }
             }
             ui::toggle(ui, "Remove Filler Words", "Removes common hesitation words from transcriptions. Turn off to keep them.", &mut t.remove_filler_words);
-            if t.remove_filler_words {
-                ui::row_wide(ui, "Extra Filler Words", "Removed along with the built-in ones (uh, um, hmm…).", |ui| {
-                    word_chips(ui, &mut t.custom_filler_words, &mut self.filler_input, "fillers");
-                });
-            }
-            ui::row(
-                ui,
-                "Chinese Script",
-                "Writes Mandarin and Cantonese transcriptions in Simplified characters, or in Traditional characters as written in Taiwan or Hong Kong. Other languages are left unchanged.",
-                |ui| {
-                    ui::choice(
-                        ui,
-                        "zh",
-                        &mut t.chinese_script,
-                        &[
-                            ("as_transcribed", "As Transcribed"),
-                            ("simplified", "Simplified"),
-                            ("traditional_tw", "Traditional (Taiwan)"),
-                            ("traditional_hk", "Traditional (Hong Kong)"),
-                        ],
-                    );
-                },
-            );
+            ui::toggle(ui, "Append Trailing Space", "Add a space after pasted transcription", &mut t.append_trailing_space);
         });
         // Handy fetches the detector when the limit is turned on, and stops
         // fetching it when turned off.
@@ -289,36 +266,50 @@ impl App {
 
     fn experimental_group(&mut self, ui: &mut egui::Ui) {
         ui::card(ui, "Experimental", |ui| {
-            ui::toggle(ui, "Experimental Features", "Enable experimental features that are still in development.", &mut self.cfg.app.experimental);
-            if self.cfg.app.experimental {
-                ui::toggle(
-                    ui,
-                    "Keep Mic Open Between Transcriptions",
-                    "Keeps the microphone stream open for 30 seconds after recording stops, reducing latency for back-to-back transcriptions. May degrade Bluetooth audio quality while active.",
-                    &mut self.cfg.audio.keep_open,
-                );
-                #[cfg(target_os = "macos")]
-                ui::toggle(
-                    ui,
-                    "AirPods Mode",
-                    "Automatically switches AirPods to the Mac for transcription when an iPhone is playing audio. Without this, recordings can come back silent.",
-                    &mut self.cfg.audio.airpods_mode,
-                );
-                ui::row(
-                    ui,
-                    "Voice Activity Backend",
-                    "Choose the detector used to filter silence. Earshot is experimental; switch back to Silero if speech is clipped or noise is retained.",
-                    |ui| {
-                        ui::segmented(ui, &mut self.cfg.transcription.vad_backend, &[("silero", "Silero", ""), ("earshot", "Earshot", "")]);
-                    },
-                );
+            ui::toggle(ui, "Post Processing", "Enable AI-powered text refinement after transcription", &mut self.cfg.post_process.enabled);
+            // The other systems have one way to take shortcuts.
+            let h = &mut self.cfg.hotkeys;
+            let kinds: &[(&str, &str)] = if cfg!(windows) {
+                &[("hook", "Low-level hook"), ("register_hotkey", "RegisterHotKey"), ("none", "None")] // no-tr
+            } else {
+                &[("hook", "System"), ("none", "None")]
+            };
+            let mut kind = h.implementation.clone();
+            if !kinds.iter().any(|(k, _)| *k == kind) {
+                kind = kinds[0].0.into();
             }
+            ui::row(ui, "Keyboard Implementation", "Choose the keyboard shortcut backend.", |ui| {
+                if ui::choice(ui, "kbd", &mut kind, kinds) {
+                    h.implementation = kind;
+                }
+            });
+            ui::toggle(
+                ui,
+                "Keep Mic Open Between Transcriptions",
+                "Keeps the microphone stream open for 30 seconds after recording stops, reducing latency for back-to-back transcriptions. May degrade Bluetooth audio quality while active.",
+                &mut self.cfg.audio.keep_open,
+            );
+            #[cfg(target_os = "macos")]
+            ui::toggle(
+                ui,
+                "AirPods Mode",
+                "Automatically switches AirPods to the Mac for transcription when an iPhone is playing audio. Without this, recordings can come back silent.",
+                &mut self.cfg.audio.airpods_mode,
+            );
+            ui::row(
+                ui,
+                "Voice Activity Backend",
+                "Choose the detector used to filter silence. Earshot is experimental; switch back to Silero if speech is clipped or noise is retained.",
+                |ui| {
+                    ui::segmented(ui, &mut self.cfg.transcription.vad_backend, &[("silero", "Silero", ""), ("earshot", "Earshot", "")]);
+                },
+            );
         });
     }
 }
 
 /// Removable chips plus an input with "Add"; refuses duplicates as Handy does.
-fn word_chips(ui: &mut egui::Ui, words: &mut Vec<String>, input: &mut String, id: &str) {
+pub(super) fn word_chips(ui: &mut egui::Ui, words: &mut Vec<String>, input: &mut String, id: &str) {
     let mut remove = None;
     if !words.is_empty() {
         ui.horizontal_wrapped(|ui| {
@@ -340,6 +331,7 @@ fn word_chips(ui: &mut egui::Ui, words: &mut Vec<String>, input: &mut String, id
             [CTRL_W, 30.0],
             egui::TextEdit::singleline(input).hint_text(tr("Add a word")).margin(egui::vec2(8.0, 6.0)).id_salt(id),
         );
+        let resp = ui::label(resp, None);
         let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let add = ui.add_enabled(!word.is_empty() && !duplicate, egui::Button::new(tr("Add"))).clicked();
         if (add || enter) && !word.is_empty() && !duplicate {
@@ -351,6 +343,6 @@ fn word_chips(ui: &mut egui::Ui, words: &mut Vec<String>, input: &mut String, id
         }
     });
     if duplicate {
-        ui.label(RichText::new(trf("\"{{word}}\" already exists", &[("word", &word)])).small().color(ui::DANGER));
+        ui.label(RichText::new(trf("\"{{word}}\" already exists", &[("word", &word)])).small().color(ui::ink(ui, ui::DANGER)));
     }
 }

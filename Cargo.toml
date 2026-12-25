@@ -12,9 +12,9 @@ serde = { version = "1", features = ["derive"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "display", "serde", "std"] }
 toml_edit = "0.23"
 hound = "3.5"
-eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "glow", "default_fonts", "x11", "wayland"] }
 serde_json = "1.0.157"
-# Only for its monochrome emoji fonts: the panel's icons (⚙ 📦 ✔ ✕ ▶).
+# Only for its monochrome emoji fonts, which transcripts may need.
 egui = { version = "0.38.1", default-features = false, features = ["monochrome_emoji_fonts"] }
 sha2 = "0.10"
 # Audio files for `hasty transcribe` and the history (Handy's formats).
