@@ -13,7 +13,7 @@ use std::time::Instant;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
-use super::{send, Combo, KeyEvent, Slot, ALT, BINDINGS, CTRL, HELD, HOOK, MODE, NONE, SHIFT, TX, WIN};
+use super::{send, Combo, KeyEvent, Slot, ALT, BINDINGS, CTRL, HELD, HOOK, MODE, NONE, REFUSED, SHIFT, TX, WIN};
 
 thread_local! {
     static MANAGER: RefCell<Option<GlobalHotKeyManager>> = const { RefCell::new(None) };
@@ -162,13 +162,21 @@ pub fn sync_registered(recording: bool) {
                 stays
             });
             *SLOTS.lock().unwrap() = wanted.iter().map(|(hk, slot)| (hk.id(), *slot)).collect();
-            for (hk, _) in wanted {
+            if !SUSPENDED.load(Ordering::Relaxed) {
+                REFUSED.store(0, Ordering::Relaxed);
+            }
+            for (hk, slot) in wanted {
                 if reg.iter().any(|r| r.id() == hk.id()) {
                     continue;
                 }
                 match mgr.register(hk) {
                     Ok(()) => reg.push(hk),
-                    Err(e) => crate::log!("hotkeys: could not register {}: {e} (another app may own it)", hk.into_string()),
+                    Err(e) => {
+                        crate::log!("hotkeys: could not register {}: {e} (another app may own it)", hk.into_string());
+                        if let Slot::Action(a) = slot {
+                            REFUSED.fetch_or(1 << a as u8, Ordering::Relaxed);
+                        }
+                    }
                 }
             }
         });

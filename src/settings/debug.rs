@@ -363,10 +363,6 @@ impl App {
                     }
                 });
                 ui::named(&r.response, &shown);
-                if r.response.clicked() || r.inner.is_some() {
-                    let ctx = ui.ctx().clone();
-                    self.load_fonts(&ctx, true);
-                }
             });
             ui::row(ui, "Application Theme", "Choose whether hasty follows your system theme or stays light or dark", |ui| {
                 ui::segmented(ui, &mut self.cfg.app.theme, &[("system", "System", ""), ("light", "Light", ""), ("dark", "Dark", "")]);

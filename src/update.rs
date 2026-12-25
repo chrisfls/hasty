@@ -23,7 +23,7 @@ pub fn check() -> Result<Option<Release>, String> {
 }
 
 pub fn latest() -> Result<Release, String> {
-    let out = crate::util::quiet_command("curl")
+    let out = crate::proxy::curl()
         .args(["-sSL", "--fail", "--max-time", "15", "-H", "accept: application/vnd.github+json"])
         .arg(format!("https://api.github.com/repos/{REPO}/releases/latest"))
         .output()
@@ -109,7 +109,7 @@ fn download(r: &Release, dir: &Path, on: &dyn Fn(u8)) -> Result<PathBuf, String>
 
 /// Downloads `url` to `to`; `on` gets the bytes so far.
 fn curl(url: &str, to: &Path, on: &dyn Fn(u64)) -> Result<(), String> {
-    let mut c = crate::util::quiet_command("curl")
+    let mut c = crate::proxy::curl()
         .args(["-sSL", "--fail", "--retry", "2"])
         .args(crate::util::CURL_STALLS)
         .arg("-o")

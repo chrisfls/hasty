@@ -6,6 +6,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::config::Feedback;
 
@@ -52,10 +53,14 @@ fn scale(d: &mut [u8], vol: f32) {
     }
 }
 
-fn play(data: Vec<u8>, device: &str) {
+/// Plays a cue; returns how long it takes.
+fn play(data: Vec<u8>, device: &str) -> Duration {
+    let secs = hound::WavReader::new(&data[..]).map_or(0.0, |r| r.duration() as f64 / r.spec().sample_rate.max(1) as f64);
+    let takes = Duration::from_secs_f64(secs);
     #[cfg(windows)]
     if device.is_empty() {
-        return play_system(data);
+        play_system(data);
+        return takes;
     }
     let device = device.to_string();
     std::thread::spawn(move || {
@@ -63,6 +68,7 @@ fn play(data: Vec<u8>, device: &str) {
             crate::log!("cannot play cue: {e}");
         }
     });
+    takes
 }
 
 #[cfg(windows)]
@@ -170,7 +176,7 @@ fn output<N: FnMut() -> f32 + Send + 'static>(device: &str, source: impl FnOnce(
     .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
     while !done.load(Relaxed) && !broken.load(Relaxed) {
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(20));
     }
     Ok(())
 }
@@ -274,21 +280,20 @@ pub fn wav_secs(path: &std::path::Path) -> Option<f32> {
     Some(r.duration() as f32 / r.spec().sample_rate.max(1) as f32)
 }
 
-pub fn start(f: &Feedback, device: &str) {
-    if let Some(d) = wav(f, false) {
-        play(d, device)
-    }
+/// Plays the cue that opens a take; returns how long it takes.
+pub fn start(f: &Feedback, device: &str) -> Duration {
+    wav(f, false).map(|d| play(d, device)).unwrap_or_default()
 }
 
 pub fn stop(f: &Feedback, device: &str) {
     if let Some(d) = wav(f, true) {
-        play(d, device)
+        play(d, device);
     }
 }
 
 /// Plays a cue from the settings panel.
 pub fn preview(f: &Feedback, device: &str) {
-    start(f, device)
+    start(f, device);
 }
 
 #[cfg(test)]
@@ -302,6 +307,14 @@ mod tests {
             assert_eq!(sample_at(&pcm, i as f64), *v);
         }
         assert!(sample_at(&pcm, 0.5) > 0.0 && sample_at(&pcm, 9.0) == 0.0);
+    }
+
+    #[test]
+    fn the_start_cues_have_a_length() {
+        for cue in [MARIMBA[0], POP[0]] {
+            let r = hound::WavReader::new(cue).unwrap();
+            assert!((0.1..2.0).contains(&(r.duration() as f64 / r.spec().sample_rate as f64)));
+        }
     }
 
     #[test]

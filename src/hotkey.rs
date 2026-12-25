@@ -97,11 +97,28 @@ pub(crate) const NONE: u8 = 2;
 pub(crate) static MODE: AtomicU8 = AtomicU8::new(HOOK);
 
 pub(crate) static TX: OnceLock<Mutex<Sender<KeyEvent>>> = OnceLock::new();
-/// The worker sets this from the start of a take until its text is pasted;
-/// only then is the cancel key taken from other apps.
+/// The worker sets this while it records; only then is the cancel key taken
+/// from other apps, as in Handy.
 pub static RECORDING: AtomicBool = AtomicBool::new(false);
 /// Which action's key is physically held, so its key-up is swallowed too.
 pub(crate) static HELD: Mutex<Option<(u32, Action)>> = Mutex::new(None);
+
+/// The actions whose shortcut the system refused, which another app has, as
+/// bits of `1 << action`.
+static REFUSED: AtomicU8 = AtomicU8::new(0);
+
+pub fn taken() -> u8 {
+    REFUSED.load(Ordering::Relaxed)
+}
+
+/// Whether two shortcuts are the same keys, so only one of them works.
+pub fn same(a: &str, b: &str) -> bool {
+    match (parse(a), parse(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        (Err(_), Err(_)) => matches!((keys::parse(a), keys::parse(b)), (Ok(a), Ok(b)) if a == b),
+        _ => false,
+    }
+}
 
 /// The shortcuts are global; tests that set them take turns.
 #[cfg(test)]
@@ -344,6 +361,12 @@ mod tests {
         c.post_process.enabled = false;
         set_bindings(&c);
         assert_eq!(BINDINGS.read().unwrap().post.vk, 0);
+    }
+
+    #[test]
+    fn tells_equal_shortcuts() {
+        assert!(same("ctrl+space", "Control + Space") && same("ctrl_right", "ctrl_right"));
+        assert!(!same("ctrl+space", "shift+space") && !same("ctrl_right", "ctrl_left") && !same("", "") && !same("f22", "ctrl_right"));
     }
 
     #[test]

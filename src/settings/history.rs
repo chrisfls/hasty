@@ -270,7 +270,6 @@ impl App {
         self.hist.alive = crate::ipc::running();
         self.history = history::entries();
         self.starred = history::starred();
-        self.new_text = true;
     }
 
     pub(super) fn page_history(&mut self, ui: &mut egui::Ui) {

@@ -27,6 +27,14 @@ pub(super) enum Check {
     Installing { done: Receiver<Result<(), String>>, percent: Arc<AtomicU8>, exe: PathBuf },
 }
 
+/// A disc with an exclamation mark, as the pill has for a notice.
+fn notice_mark(ui: &egui::Ui, at: egui::Pos2, r: f32, color: egui::Color32) {
+    let ink = egui::Stroke::new(r * 0.25, ui::p(ui).nav);
+    ui.painter().circle_filled(at, r, color);
+    ui.painter().line_segment([at - vec2(0.0, r * 0.5), at + vec2(0.0, r * 0.08)], ink);
+    ui.painter().circle_filled(at + vec2(0.0, r * 0.48), r * 0.15, ink.color);
+}
+
 impl App {
     pub(super) fn check_updates(&mut self) {
         if matches!(self.update, Check::Running(_) | Check::Installing { .. }) {
@@ -175,6 +183,49 @@ impl App {
         egui::Panel::bottom("footer").exact_size(HEIGHT).resizable(false).frame(frame).show(ui, |ui| self.footer_line(ui));
     }
 
+    /// The last dictation that went wrong, as Handy's chip and its card.
+    fn notice_chip(&mut self, ui: &mut egui::Ui) {
+        let Some(n) = self.notice.clone() else { return };
+        let (color, text) = if n.is_error() { (DANGER, trf("{{n}} error", &[("n", "1")])) } else { (WARNING, trf("{{n}} warning", &[("n", "1")])) };
+        let font = egui::FontId::new(12.5, ui::medium());
+        let galley = ui.painter().layout_no_wrap(text.clone(), font, ui::weak(ui));
+        let (rect, chip) = ui.allocate_exact_size(vec2(galley.size().x + 20.0, 28.0), egui::Sense::click());
+        chip.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
+        let (mark, at) = if ui::rtl() { (rect.right() - 7.0, rect.left()) } else { (rect.left() + 7.0, rect.left() + 20.0) };
+        notice_mark(ui, egui::pos2(mark, rect.center().y), 6.0, color);
+        ui.painter().galley(egui::pos2(at, rect.center().y - galley.size().y / 2.0), galley, ui::weak(ui));
+        ui::focus_ring(ui, &chip, rect.shrink(2.0), 5.0);
+        let chip = chip.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let mut close = false;
+        egui::Popup::from_toggle_button_response(&chip)
+            .align(egui::RectAlign::TOP_END)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_width(320.0);
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.allocate_ui_with_layout(vec2(320.0, 26.0), ui::trail(Align::Center), |ui| {
+                    close = ui::icon_button(ui, icons::CLOSE, tr("Dismiss")).clicked();
+                    ui.allocate_ui_with_layout(ui.available_size(), ui::lead(Align::Center), |ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(14.0, 20.0), egui::Sense::hover());
+                        notice_mark(ui, r.center(), 7.0, color);
+                        ui.label(RichText::new(tr(&n.title)).medium());
+                    });
+                });
+                for text in [&n.advice, &n.detail] {
+                    if !text.is_empty() {
+                        ui::wrapped(ui, RichText::new(crate::i18n::visual(text)).size(12.5).color(ui::weak(ui)), true);
+                    }
+                }
+            });
+        if close {
+            self.notice = None;
+            // Without a hasty to tell, there is only the file.
+            if !crate::ipc::send(crate::ipc::Command::DismissNotice) {
+                let _ = std::fs::remove_file(crate::notice::path());
+            }
+        }
+    }
+
     pub(super) fn footer_line(&mut self, ui: &mut egui::Ui) {
         let model = self.model_in_use();
         let status = self.models_status();
@@ -182,6 +233,7 @@ impl App {
         let row = vec2(ui.available_width(), HEIGHT);
         ui.allocate_ui_with_layout(row, ui::trail(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
+            self.notice_chip(ui);
             ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).size(12.5).color(ui::weak(ui)));
             ui.label(RichText::new("•").size(12.5).color(ui::weak(ui))); // no-tr
             self.update_line(ui, true);

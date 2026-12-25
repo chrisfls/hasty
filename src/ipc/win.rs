@@ -9,7 +9,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::{dispatch, Command, ModelState, TX};
+use super::{dispatch, Command, TX};
 use crate::worker::Msg;
 
 const WM_HASTY: u32 = WM_APP + 20;
@@ -50,6 +50,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         if wp.0 == Command::ModelState as usize {
             return LRESULT(crate::remote::selected_state() as isize);
         }
+        if wp.0 == Command::TakenShortcuts as usize {
+            return LRESULT((super::TAKEN | crate::hotkey::taken()) as isize);
+        }
         if let Some(c) = Command::from(wp.0) {
             crate::log!("remote command {c:?}");
             dispatch(c);
@@ -69,14 +72,13 @@ pub fn send(c: Command) -> bool {
     }
 }
 
-/// Asks the running instance where its model is. None when none runs, or it is
-/// too old to say.
-pub fn model_state() -> Option<ModelState> {
+/// The running instance's answer to `c`.
+pub(super) fn answer(c: Command) -> Option<usize> {
     unsafe {
         let h = FindWindowExW(Some(HWND_MESSAGE), None, w!("hasty-ipc"), None).ok().filter(|h| !h.is_invalid())?;
         let mut answer = 0usize;
-        SendMessageTimeoutW(h, WM_HASTY, WPARAM(Command::ModelState as usize), LPARAM(0), SMTO_ABORTIFHUNG, 200, Some(&mut answer));
-        ModelState::from(answer)
+        SendMessageTimeoutW(h, WM_HASTY, WPARAM(c as usize), LPARAM(0), SMTO_ABORTIFHUNG, 200, Some(&mut answer));
+        Some(answer)
     }
 }
 
@@ -86,6 +88,7 @@ pub fn running() -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{model_state, taken_shortcuts, ModelState};
     use super::*;
 
     #[test]
@@ -104,5 +107,6 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_eq!(model_state(), Some(ModelState::Unloaded));
+        assert_eq!(taken_shortcuts(), Some(0));
     }
 }

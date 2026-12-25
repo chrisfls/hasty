@@ -376,6 +376,7 @@ mod tests {
         let mut levels = [0.0; BARS];
         levels.iter_mut().enumerate().for_each(|(i, l)| *l = 0.02 * i as f32);
         let all = [
+            ("arming", State::Recording, "", "", ""),
             ("recording", State::Recording, "", "", ""),
             ("live", State::Recording, words, "", ""),
             ("working", State::Transcribing, "", "Transcribing...", ""),
@@ -385,7 +386,7 @@ mod tests {
         for (name, st, text, title, advice) in all {
             for (dark, scale) in [(true, 1.0), (false, 1.5)] {
                 let t = Text::new(scale);
-                let v = View { state: st, text, label: title, advice, levels: &levels, secs: 65, clock: 1.0, dark, bottom: true, rtl: false, pointer: Some(None) };
+                let v = View { state: st, text, label: title, advice, levels: &levels, secs: (name != "arming").then_some(65), clock: 1.0, dark, bottom: true, rtl: false, pointer: Some(None) };
                 let f = view::frame(&v, &|s, size, strong| t.width(s, size, strong));
                 let b = Bitmap::new((f.w * scale).ceil() as i32, (f.h * scale).ceil() as i32);
                 paint(&f, &b, &t);

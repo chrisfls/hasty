@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds hasty from this checkout and installs it for the current user, on
 # Linux and macOS: $PREFIX/bin/hasty and $PREFIX/share/hasty/ (the VAD
-# model, and on Macs the Apple Intelligence program).
+# model, on Linux the transcribe.cpp libraries, and on Macs the Apple
+# Intelligence program).
 # PREFIX defaults to ~/.local. Run it again to update; uninstall with
 #   rm -r "$PREFIX/bin/hasty" "$PREFIX/share/hasty"
 # Settings, history and models stay in ~/.config/hasty (Linux) or
@@ -24,6 +25,11 @@ rm -f "$PREFIX/bin/hasty"
 cp target/release/hasty "$PREFIX/bin/hasty"
 chmod 755 "$PREFIX/bin/hasty"
 cp assets/silero-vad-v6.2-F32.gguf "$PREFIX/share/hasty/"
+# Only on Linux. Fresh files too.
+rm -f "$PREFIX"/share/hasty/lib*.so*
+for lib in target/release/lib*.so*; do
+    [ ! -f "$lib" ] || cp "$lib" "$PREFIX/share/hasty/"
+done
 # Only on Macs with Apple Silicon.
 if [ -f target/release/apple-intelligence ]; then
     rm -f "$PREFIX/share/hasty/apple-intelligence"

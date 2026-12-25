@@ -16,6 +16,7 @@ use crate::hotkey::{Action, KeyEvent, RECORDING};
 use crate::overlay::{self, State};
 use crate::tray::Doing;
 use crate::remote::{Error, Event, Remote};
+use crate::notice::{self, Notice};
 use crate::{history, log, mute, output, postprocess, sound};
 
 /// Set on quit: the recorder ends at its next message.
@@ -80,6 +81,47 @@ struct Recording {
     /// The settings it started with.
     cfg: Config,
     action: Action,
+    /// Since when it waits for the first sound; None once it came.
+    waiting: Option<Instant>,
+    /// When the start cue has played, to mute the speakers.
+    mute_at: Option<Instant>,
+}
+
+impl Recording {
+    /// The pill and the cue say "speak now", so they wait for the first
+    /// sound, as in Handy.
+    fn look(&mut self, m: &Mic) {
+        let late = |t: Instant| t.elapsed() >= MIC_READY;
+        if let Some(t) = self.waiting.take_if(|t| m.hears() || late(*t)) {
+            crate::debug!("the microphone was ready after {} ms", t.elapsed().as_millis());
+            if overlay_on(&self.cfg) {
+                overlay::ready();
+            }
+            let f = &self.cfg.feedback;
+            let cue = if f.sounds { sound::start(f, &self.cfg.audio.output_device) } else { Duration::ZERO };
+            self.mute_at = self.cfg.audio.mute_while_recording.then(|| Instant::now() + cue);
+        }
+        if self.mute_at.take_if(|t| *t <= Instant::now()).is_some() {
+            mute::mute();
+        }
+    }
+
+    /// When to look again.
+    fn wait(&self) -> Duration {
+        let next = if self.waiting.is_some() { Duration::from_millis(5) } else { FEED_EVERY };
+        self.mute_at.map_or(next, |t| next.min(t.saturating_duration_since(Instant::now())))
+    }
+
+    /// The microphone stopped: unmutes, and plays the cue if there was one at
+    /// the start.
+    fn stopped(cfg: &Config, heard: bool) {
+        if cfg.audio.mute_while_recording {
+            mute::restore();
+        }
+        if cfg.feedback.sounds && heard {
+            sound::stop(&cfg.feedback, &cfg.audio.output_device);
+        }
+    }
 }
 
 enum Audio {
@@ -194,7 +236,7 @@ impl Bounce {
 fn sync_state() {
     let live = LIVE.load(Ordering::SeqCst);
     let busy = live || WAITING.load(Ordering::SeqCst) > 0;
-    RECORDING.store(busy, Ordering::Relaxed);
+    RECORDING.store(live, Ordering::Relaxed);
     crate::tray::set_doing(match (live, busy) {
         (true, _) => Doing::Recording,
         (_, true) => Doing::Transcribing,
@@ -248,7 +290,7 @@ pub fn run(mut cfg: Config, tx: Sender<Msg>, rx: Receiver<Msg>) {
             }
             return;
         }
-        let mut wait = if active.is_some() { FEED_EVERY } else { Duration::from_secs(5) };
+        let mut wait = rec.as_ref().map_or(Duration::from_secs(5), Recording::wait);
         if let Some(w) = bounce.wait(Instant::now()) {
             wait = wait.min(w);
         }
@@ -280,6 +322,7 @@ pub fn run(mut cfg: Config, tx: Sender<Msg>, rx: Receiver<Msg>) {
         };
         if let (Some(r), Some(m)) = (&mut rec, &mic) {
             feed(r, m, false);
+            r.look(m);
             // A notice of the take before covers the pill for a while.
             if overlay_on(&r.cfg) && overlay::state() == State::Hidden {
                 overlay::set(State::Recording);
@@ -300,7 +343,7 @@ pub fn run(mut cfg: Config, tx: Sender<Msg>, rx: Receiver<Msg>) {
                     }
                     LIVE.store(false, Ordering::SeqCst);
                     HELD_MODIFIERS.store(false, Ordering::SeqCst);
-                    stopped(&r.cfg);
+                    Recording::stopped(&r.cfg, r.waiting.is_none());
                     let _ = sync_mic(&cfg, &mut mic, false);
                     last_take = Instant::now();
                     log!("recording cancelled");
@@ -321,12 +364,12 @@ pub fn run(mut cfg: Config, tx: Sender<Msg>, rx: Receiver<Msg>) {
                     LIVE.store(false, Ordering::SeqCst);
                     HELD_MODIFIERS.store(false, Ordering::SeqCst);
                     show(&r.cfg, State::Transcribing);
-                    let c = r.cfg.clone();
+                    let (c, heard) = (r.cfg.clone(), r.waiting.is_none());
                     end(r);
                     let _ = sync_mic(&cfg, &mut mic, false);
-                    stopped(&c);
+                    Recording::stopped(&c, heard);
                     if unplugged {
-                        notice(&c, "No Microphone Found");
+                        failed(&c, "No Microphone Found", "");
                     }
                     last_take = Instant::now();
                 }
@@ -340,7 +383,7 @@ pub fn run(mut cfg: Config, tx: Sender<Msg>, rx: Receiver<Msg>) {
                     flags.retain(|f| Arc::strong_count(f) > 1);
                     flags.push(cancelled.clone());
                     let _ = work.send(Work::Take(Job { n, cfg: c.clone().into_owned(), action, audio: from, cancelled: cancelled.clone() }));
-                    rec = Some(Recording { n, audio, cancelled, pcm: Vec::new(), cfg: c.into_owned(), action });
+                    rec = Some(Recording { n, audio, cancelled, pcm: Vec::new(), cfg: c.into_owned(), action, waiting: Some(Instant::now()), mute_at: None });
                     active = Some(Active { action, since: at, latched });
                 }
             }
@@ -375,65 +418,55 @@ fn settings_for(cfg: &Config, action: Action) -> Cow<'_, Config> {
     }
 }
 
-fn notice(cfg: &Config, title: &str) {
-    log!("{title}");
+/// Says that a take went wrong, now in the pill and later in the tray and the
+/// panel. `detail` is what only the code that failed knows.
+fn failed(cfg: &Config, title: &str, detail: &str) {
+    log!("{title}{}{detail}", if detail.is_empty() { "" } else { ": " });
+    notice::keep(Notice { title: title.into(), advice: overlay::advice(title), detail: detail.into() });
     if cfg.feedback.overlay_position != "none" {
         overlay::notice(title);
     }
 }
 
-/// A notice with no advice on what to do.
-fn notice_only(cfg: &Config, title: &str) {
-    log!("{title}; no recording is kept (history.keep_recordings)");
+/// The same with no recording to go back to, so with no advice.
+fn failed_for_good(cfg: &Config, title: &str, detail: &str) {
+    log!("{title}: {detail}; no recording is kept (history.keep_recordings)");
+    notice::keep(Notice { title: title.into(), advice: String::new(), detail: detail.into() });
     if cfg.feedback.overlay_position != "none" {
         overlay::notice_only(title);
     }
 }
 
-/// Opens the mic, plays the cue and starts recording; false when it cannot.
+/// Opens the mic and starts recording; false when it cannot.
 fn start(cfg: &Config, mic: &mut Option<Mic>, action: Action) -> bool {
     if action == Action::PostProcess && !cfg.post_process.enabled {
         return false;
     }
     if cfg.engine.model.is_empty() || !cfg.model_path().exists() {
-        notice(cfg, "No Model Selected");
+        failed(cfg, "No Model Selected", "");
         return false;
     }
-    let opened = sync_mic(cfg, mic, true);
-    let Some(m) = mic.as_ref() else {
-        if matches!(opened, Err(audio::OpenError::Denied)) || !crate::util::microphone_allowed() {
-            notice(cfg, "Microphone Access Denied");
-        } else if matches!(opened, Err(audio::OpenError::Other(_))) {
-            notice(cfg, "Failed to Start Recording");
-        } else {
-            notice(cfg, "No Microphone Found");
-        }
-        return false;
-    };
-    // Before the cue and its pause, so the first words are not lost.
-    m.arm();
+    // A pill that is not ready yet answers the shortcut at once: a microphone
+    // can take seconds to open.
     LIVE.store(true, Ordering::SeqCst);
-    sync_state();
-    if cfg.audio.airpods_mode {
-        m.hold_headset();
-    }
-    // The pill and the cue say "speak now", so they wait for the first sound,
-    // as in Handy.
-    let t = Instant::now();
-    while !m.hears() && !m.failed() && t.elapsed() < MIC_READY {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    crate::debug!("the microphone was ready after {} ms", t.elapsed().as_millis());
     if overlay_on(cfg) {
         overlay::begin();
     }
-    if cfg.feedback.sounds {
-        sound::start(&cfg.feedback, &cfg.audio.output_device);
-    }
-    if cfg.audio.mute_while_recording {
-        // Let the start cue play first.
-        std::thread::sleep(Duration::from_millis(if cfg.feedback.sounds { 250 } else { 0 }));
-        mute::mute();
+    sync_state();
+    let opened = sync_mic(cfg, mic, true);
+    let Some(m) = mic.as_ref() else {
+        LIVE.store(false, Ordering::SeqCst);
+        match opened {
+            Err(audio::OpenError::Denied) => failed(cfg, "Microphone Access Denied", ""),
+            _ if !crate::util::microphone_allowed() => failed(cfg, "Microphone Access Denied", ""),
+            Err(audio::OpenError::Other(e)) => failed(cfg, "Failed to Start Recording", &e),
+            _ => failed(cfg, "No Microphone Found", ""),
+        }
+        return false;
+    };
+    m.arm();
+    if cfg.audio.airpods_mode {
+        m.hold_headset();
     }
     true
 }
@@ -442,6 +475,8 @@ fn overlay_on(cfg: &Config) -> bool {
     cfg.feedback.overlay_position != "none" && cfg.feedback.overlay_style != "none"
 }
 
+/// A model that takes this long to load is worth a word while you speak.
+const SLOW_LOAD: Duration = Duration::from_secs(2);
 /// How long to wait for a slow microphone before the cue.
 const MIC_READY: Duration = Duration::from_secs(3);
 const KEEP_OPEN: Duration = Duration::from_secs(30);
@@ -467,16 +502,6 @@ fn sync_mic(cfg: &Config, mic: &mut Option<Mic>, recording: bool) -> Result<(), 
         *mic = None;
     }
     Ok(())
-}
-
-/// The microphone stopped: unmutes and plays the cue.
-fn stopped(cfg: &Config) {
-    if cfg.audio.mute_while_recording {
-        mute::restore();
-    }
-    if cfg.feedback.sounds {
-        sound::stop(&cfg.feedback, &cfg.audio.output_device);
-    }
 }
 
 /// Transcribes the takes, each with its model loaded in an engine process.
@@ -553,6 +578,10 @@ fn take(job: &Job, engine: &mut Remote, back: &Sender<Msg>, recorded: &mut Optio
         log!("{e}");
     }
     let mut refused = false;
+    // A model that hears you live looks deaf while it loads.
+    let began = Instant::now();
+    let streams = live_text && crate::catalog::selected(&cfg.engine.model).is_some_and(|e| e.caps.streaming);
+    let mut says_loading = false;
     loop {
         match job.audio.recv_timeout(FEED_EVERY) {
             Ok(Audio::Chunk(c)) => engine.feed(c),
@@ -567,6 +596,7 @@ fn take(job: &Job, engine: &mut Remote, back: &Sender<Msg>, recorded: &mut Optio
         for e in engine.poll() {
             match e {
                 Event::Loaded(i) if job.action == Action::Translate && !i.translate => refused = true,
+                Event::Loaded(_) => notice::model_loaded(),
                 Event::Text(heard) => {
                     let t = &cfg.transcription;
                     let language = Some(t.language.as_str()).filter(|l| *l != "auto");
@@ -574,6 +604,11 @@ fn take(job: &Job, engine: &mut Remote, back: &Sender<Msg>, recorded: &mut Optio
                 }
                 _ => {}
             }
+        }
+        let slow = streams && !engine.is_loaded() && began.elapsed() >= SLOW_LOAD;
+        if slow != says_loading {
+            says_loading = slow;
+            overlay::set_text(&if slow { overlay::label(State::LoadingModel) } else { String::new() });
         }
         if refused {
             let _ = back.send(Msg::Refused(job.n));
@@ -591,8 +626,11 @@ fn take(job: &Job, engine: &mut Remote, back: &Sender<Msg>, recorded: &mut Optio
         if let Some(e) = recorded.as_ref().and_then(|r| r.entry.as_deref()) {
             history::delete(e);
         }
-        notice(cfg, "This Model Can't Translate");
+        failed(cfg, "This Model Can't Translate", "");
         return;
+    }
+    if says_loading {
+        overlay::set_text("");
     }
     let Some(Recorded { pcm, entry }) = recorded.as_ref() else {
         engine.cancel();
@@ -615,11 +653,12 @@ fn take(job: &Job, engine: &mut Remote, back: &Sender<Msg>, recorded: &mut Optio
     let result = engine.finish(cfg, pcm, &|| gone() || refused.get(), &mut |e| {
         if let Event::Loaded(i) = e {
             refused.set(job.action == Action::Translate && !i.translate);
+            notice::model_loaded();
             show(cfg, State::Transcribing);
         }
     });
     if refused.get() {
-        notice(cfg, "This Model Can't Translate");
+        failed(cfg, "This Model Can't Translate", "");
         return discard();
     }
     let raw = match result {
@@ -627,15 +666,13 @@ fn take(job: &Job, engine: &mut Remote, back: &Sender<Msg>, recorded: &mut Optio
         Err(Error::Cancelled) => return discard(),
         // Both stay in the history, to be retried.
         Err(Error::Load(e)) => {
-            log!("{e}");
             keep();
-            return notice(cfg, "Failed to Load Model");
+            return failed(cfg, "Failed to Load Model", &e);
         }
         Err(Error::Run(e)) => {
-            log!("transcription failed: {e}");
             keep();
             // The advice is to try again from the history.
-            return if entry.is_some() { notice(cfg, "Transcription Failed") } else { notice_only(cfg, "Transcription Failed") };
+            return if entry.is_some() { failed(cfg, "Transcription Failed", &e) } else { failed_for_good(cfg, "Transcription Failed", &e) };
         }
     };
     if gone() {
@@ -644,12 +681,12 @@ fn take(job: &Job, engine: &mut Remote, back: &Sender<Msg>, recorded: &mut Optio
     if raw.trim().is_empty() {
         let silent = !pcm.is_empty() && pcm.iter().all(|s| *s == 0.0);
         if silent {
-            notice(cfg, "Microphone Is Silent");
+            failed(cfg, "Microphone Is Silent", "");
         }
         return if silent || pcm.len() < WORTH_KEEPING { discard() } else { keep() };
     }
     let mut out = raw.clone();
-    let mut unprocessed = false;
+    let mut unprocessed = None;
     if job.action == Action::PostProcess && cfg.post_process.enabled {
         // Kept already, should this take long or hasty quit meanwhile.
         if let Some(e) = entry {
@@ -658,7 +695,7 @@ fn take(job: &Job, engine: &mut Remote, back: &Sender<Msg>, recorded: &mut Optio
         show(cfg, State::PostProcessing);
         match postprocess::run(cfg, &raw) {
             Ok(t) => out = t,
-            Err(_) => unprocessed = true,
+            Err(e) => unprocessed = Some(e),
         }
         if gone() {
             return discard();
@@ -675,13 +712,12 @@ fn take(job: &Job, engine: &mut Remote, back: &Sender<Msg>, recorded: &mut Optio
         return;
     }
     match output::deliver(cfg, &out) {
-        Err(e) if e == output::ELEVATED => notice(cfg, "Can't Paste into Admin Apps"),
-        Err(e) => {
-            log!("paste failed: {e}");
-            notice(cfg, "Failed to Paste Text");
-        }
-        Ok(()) if unprocessed => notice(cfg, "Pasted Without Post-Processing"),
-        Ok(()) => {}
+        Err(e) if e == output::ELEVATED => failed(cfg, "Can't Paste into Admin Apps", ""),
+        Err(e) => failed(cfg, "Failed to Paste Text", &e),
+        Ok(()) => match unprocessed {
+            Some(e) => failed(cfg, "Pasted Without Post-Processing", &e),
+            None => notice::clear(),
+        },
     }
 }
 

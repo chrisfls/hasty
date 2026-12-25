@@ -46,19 +46,27 @@ pub(crate) static BOTTOM: AtomicU8 = AtomicU8::new(0);
 pub(crate) static TEXT: Mutex<String> = Mutex::new(String::new());
 /// The notice: its title, and what to do about it.
 pub(crate) static NOTICE: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
-/// When the take began.
+/// When the microphone first heard the take; None until then.
 static BEGAN: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// Shows a new take.
+/// Shows a new take, whose microphone is not ready yet.
 pub fn begin() {
     TEXT.lock().unwrap().clear();
-    *BEGAN.lock().unwrap() = Some(Instant::now());
+    *BEGAN.lock().unwrap() = None;
     set(State::Recording);
 }
 
-/// Seconds since the take began.
-pub(crate) fn seconds() -> u32 {
-    BEGAN.lock().unwrap().map(|b| b.elapsed().as_secs() as u32).unwrap_or(0)
+/// The microphone hears the take.
+pub fn ready() {
+    *BEGAN.lock().unwrap() = Some(Instant::now());
+    if state() == State::Recording {
+        post();
+    }
+}
+
+/// Seconds since the microphone was ready; None until it is.
+pub(crate) fn seconds() -> Option<u32> {
+    BEGAN.lock().unwrap().map(|b| b.elapsed().as_secs() as u32)
 }
 
 pub fn set(state: State) {
@@ -102,7 +110,7 @@ pub(crate) fn notice_time() -> Duration {
     Duration::from_millis(if NOTICE.lock().unwrap().1.is_empty() { 4000 } else { 7000 })
 }
 
-fn advice(title: &str) -> String {
+pub fn advice(title: &str) -> String {
     match title {
         "Microphone Access Denied" => {
             #[cfg(windows)]

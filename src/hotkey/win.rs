@@ -15,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
-use super::{send, Action, Combo, KeyEvent, ALT, BINDINGS, CTRL, HELD, HOOK, MODE, RECORDING, REGISTER, SHIFT, TX, WIN};
+use super::{send, Action, Combo, KeyEvent, ALT, BINDINGS, CTRL, HELD, HOOK, MODE, RECORDING, REFUSED, REGISTER, SHIFT, TX, WIN};
 
 /// In `dwExtraInfo` of the keys hasty sends. Those of other programs, such as
 /// a remapper's or a remote desktop's, are shortcuts like any other.
@@ -159,6 +159,7 @@ pub fn sync_registered(recording: bool) {
             let _ = UnregisterHotKey(None, id);
         }
     }
+    REFUSED.store(0, Ordering::Relaxed);
     if MODE.load(Ordering::Relaxed) != REGISTER {
         return;
     }
@@ -168,19 +169,20 @@ pub fn sync_registered(recording: bool) {
         Action::PostProcess => ID_POST,
         Action::Translate => ID_TRANSLATE,
     };
-    let mut wanted: Vec<(i32, Combo)> = b.takes().map(|(c, a)| (id_of(a), c)).collect();
+    let mut wanted: Vec<(i32, Combo, u8)> = b.takes().map(|(c, a)| (id_of(a), c, 1 << a as u8)).collect();
     if recording && b.cancel.vk != 0 {
-        wanted.push((ID_CANCEL, b.cancel));
+        wanted.push((ID_CANCEL, b.cancel, 0));
     }
-    for (id, c) in wanted {
+    for (id, c, bit) in wanted {
         let mut m = MOD_NOREPEAT;
-        for (bit, flag) in [(CTRL, MOD_CONTROL), (SHIFT, MOD_SHIFT), (ALT, MOD_ALT), (WIN, MOD_WIN)] {
-            if c.mods & bit != 0 {
+        for (held, flag) in [(CTRL, MOD_CONTROL), (SHIFT, MOD_SHIFT), (ALT, MOD_ALT), (WIN, MOD_WIN)] {
+            if c.mods & held != 0 {
                 m |= flag;
             }
         }
         if let Err(e) = unsafe { RegisterHotKey(None, id, m, c.vk) } {
             crate::log!("hotkeys: could not register shortcut {id}: {e} (another app may own it)");
+            REFUSED.fetch_or(bit, Ordering::Relaxed);
         }
     }
 }

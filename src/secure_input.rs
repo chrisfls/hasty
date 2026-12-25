@@ -18,6 +18,7 @@ const LASTING: Duration = Duration::from_secs(3);
 /// start; the panel, once it is open, is itself the program in front.
 static SEEN: Mutex<Option<String>> = Mutex::new(None);
 
+#[cfg(unix)]
 pub fn seen() -> Option<String> {
     SEEN.lock().unwrap().clone()
 }

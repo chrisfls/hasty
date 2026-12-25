@@ -37,8 +37,11 @@ pub fn recordings_dir() -> PathBuf {
 
 /// The WAV saved for the entry stamped `time`, if any.
 pub fn recording(time: &str) -> Option<PathBuf> {
-    let f = recordings_dir().join(format!("{}.wav", time.replace([':', ' '], "-")));
-    f.exists().then_some(f)
+    Some(wav_path(time)).filter(|f| f.exists())
+}
+
+fn wav_path(time: &str) -> PathBuf {
+    recordings_dir().join(format!("{}.wav", time.replace([':', ' '], "-")))
 }
 
 fn escape(s: &str) -> String {
@@ -319,6 +322,35 @@ pub fn begin_file(h: &History, pcm: &[f32], name: &str) -> String {
     time
 }
 
+/// Adds the dictations of another program, each with whether it is starred
+/// and its recording, and says how many. One from a time that has an entry is
+/// that entry: it came along before.
+pub fn import(new: Vec<(Entry, bool, PathBuf)>) -> Result<usize, String> {
+    let _ = std::fs::create_dir_all(recordings_dir());
+    let mut taken: HashSet<String> = read().map_err(|e| e.to_string())?.into_iter().map(|e| e.time).collect();
+    let mut added = Vec::new();
+    for (e, star, wav) in new {
+        if !taken.insert(e.time.clone()) {
+            continue;
+        }
+        if wav.is_file() {
+            std::fs::copy(&wav, wav_path(&e.time)).map_err(|err| format!("{}: {err}", wav.display()))?;
+        }
+        if star {
+            set_starred(&e.time, true);
+        }
+        added.push(e);
+    }
+    let n = added.len();
+    if n > 0 {
+        edit(|all| {
+            all.extend(added);
+            all.sort_by(|a, b| b.time.cmp(&a.time));
+        });
+    }
+    Ok(n)
+}
+
 fn off(h: &History) -> bool {
     limit(h) == Some(0)
 }
@@ -384,7 +416,7 @@ fn seconds(t: &str) -> Option<i64> {
 
 fn save_wav(time: &str, pcm: &[f32]) {
     let _ = std::fs::create_dir_all(recordings_dir());
-    let f = recordings_dir().join(format!("{}.wav", time.replace([':', ' '], "-")));
+    let f = wav_path(time);
     let spec = hound::WavSpec {
         channels: 1,
         sample_rate: crate::engine::SAMPLE_RATE as u32,

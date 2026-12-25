@@ -171,16 +171,20 @@ fn serve_take(engine: &mut Engine, cfg: &Config, live_text: bool, rx: &Receiver<
     }
     let mut pcm: Vec<f32> = Vec::new();
     if loaded.is_ok() && info.streaming && !cfg.transcription.translate_to_english {
+        // Only speech goes in: models make words up from silence and noise.
+        let mut gate = engine.gate(cfg);
         let streamed = engine.with_stream(cfg, |stream, language, info| {
-            let mut ok = true;
+            let (mut ok, mut heard) = (true, false);
             loop {
                 let audio = match input(rx) {
                     Input::Audio(a) => a,
                     Input::End => break,
                     Input::Cancelled => return Err(CANCELLED.to_string()),
                 };
-                if ok {
-                    match stream.feed(&audio) {
+                let speech = gate.pass(&audio);
+                heard |= !speech.is_empty();
+                if ok && !speech.is_empty() {
+                    match stream.feed(&speech) {
                         Ok(_) if live_text => send(Event::Text(stream.text().display())),
                         Ok(_) => {}
                         Err(e) => {
@@ -193,8 +197,13 @@ fn serve_take(engine: &mut Engine, cfg: &Config, live_text: bool, rx: &Receiver<
                 pcm.extend(audio);
                 send(Event::Decoded(pcm.len()));
             }
+            if !heard {
+                return Ok(None);
+            }
             if ok {
-                if let Err(e) = stream.finalize().map_err(engine::run_error) {
+                let last = gate.last();
+                let fed = if last.is_empty() { Ok(()) } else { stream.feed(&last).map(drop) };
+                if let Err(e) = fed.and_then(|()| stream.finalize().map(drop)).map_err(engine::run_error) {
                     log!("live transcription failed at the end: {e}");
                     ok = false;
                 }
@@ -203,6 +212,7 @@ fn serve_take(engine: &mut Engine, cfg: &Config, live_text: bool, rx: &Receiver<
             let text = ok.then(|| engine::finish_text(cfg, &stream.text().display(), language, info));
             Ok(text.filter(|t| !t.is_empty()).map(|text| Output { text, language: language.map(String::from), language_source: "model".into() }))
         });
+        engine.put_back(gate);
         match streamed {
             Ok(Ok(Some(out))) => return Ok(out),
             Ok(Err(e)) => return Err(e),
@@ -393,7 +403,7 @@ impl Tries {
 }
 
 /// The models with an engine, and whether each is in memory yet, for the
-/// settings panel.
+/// settings panel and the tray.
 static ENGINES: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
 /// The model dictations use.
 static SELECTED: Mutex<PathBuf> = Mutex::new(PathBuf::new());
@@ -409,6 +419,11 @@ pub fn selected_state() -> ModelState {
         Some((_, false)) => ModelState::Loading,
         Some((_, true)) => ModelState::Loaded,
     }
+}
+
+/// Whether there is a model to unload.
+pub fn any_loaded() -> bool {
+    ENGINES.lock().unwrap().iter().any(|e| e.1)
 }
 
 /// How long the engine may stay silent over `samples` of audio before it
@@ -444,10 +459,16 @@ impl Remote {
 
     /// Tells the settings panel where the model is.
     fn publish(&self) {
-        let mut all = ENGINES.lock().unwrap();
-        all.retain(|e| e.0 != self.model);
-        if self.proc.is_some() {
-            all.push((self.model.clone(), self.info.is_some()));
+        let before = any_loaded();
+        {
+            let mut all = ENGINES.lock().unwrap();
+            all.retain(|e| e.0 != self.model);
+            if self.proc.is_some() {
+                all.push((self.model.clone(), self.info.is_some()));
+            }
+        }
+        if any_loaded() != before {
+            crate::tray::post(crate::tray::Main::Tray);
         }
     }
 

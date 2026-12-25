@@ -13,11 +13,15 @@ use crate::worker::Msg;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
-pub use win::{listen, model_state, running, send};
+use win::answer;
+#[cfg(windows)]
+pub use win::{listen, running, send};
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-pub use unix::{listen, model_state, running, send};
+use unix::answer;
+#[cfg(unix)]
+pub use unix::{listen, running, send};
 #[cfg(target_os = "macos")]
 pub use unix::secure_holder;
 
@@ -48,6 +52,26 @@ pub enum Command {
     /// The same, on macOS: which program had Secure Input on. See
     /// `secure_holder`.
     SecureHolder = 11,
+    /// From the settings panel: you dismissed the last dictation's failure.
+    DismissNotice = 12,
+    /// From the settings panel: which shortcuts another app has. It has an
+    /// answer; see `taken_shortcuts`.
+    TakenShortcuts = 13,
+}
+
+/// In the answer to `TakenShortcuts`, so that no other answer passes for it.
+pub(crate) const TAKEN: u8 = 0x80;
+
+/// The actions whose shortcut another app has, as bits of `1 << action`. None
+/// when no hasty runs, or it is too old to say.
+pub fn taken_shortcuts() -> Option<u8> {
+    answer(Command::TakenShortcuts).filter(|a| a & TAKEN as usize != 0 && *a < 0x100).map(|a| a as u8 & !TAKEN)
+}
+
+/// Asks the running instance where its model is. None when none runs, or it is
+/// too old to say.
+pub fn model_state() -> Option<ModelState> {
+    ModelState::from(answer(Command::ModelState)?)
 }
 
 /// Whether the selected model is in memory. No value is 1, which hasty 0.2.0
@@ -80,6 +104,8 @@ impl Command {
             9 => Command::ToggleTranslate,
             10 => Command::ModelState,
             11 => Command::SecureHolder,
+            12 => Command::DismissNotice,
+            13 => Command::TakenShortcuts,
             _ => return None,
         })
     }
@@ -93,7 +119,7 @@ impl Command {
             Command::Cancel => "--cancel",
             Command::Settings => "settings",
             Command::Quit => "--quit",
-            Command::PanelClosed | Command::Suspend | Command::Resume | Command::ModelState | Command::SecureHolder => "",
+            Command::PanelClosed | Command::Suspend | Command::Resume | Command::ModelState | Command::SecureHolder | Command::DismissNotice | Command::TakenShortcuts => "",
         }
     }
 }
@@ -117,8 +143,9 @@ pub fn dispatch(c: Command) {
         Command::PanelClosed => crate::tray::panel_closed(),
         Command::Suspend => crate::tray::post(crate::tray::Main::Suspend(true)),
         Command::Resume => crate::tray::post(crate::tray::Main::Suspend(false)),
+        Command::DismissNotice => crate::notice::clear(),
         // The listener answered it.
-        Command::ModelState | Command::SecureHolder => {}
+        Command::ModelState | Command::SecureHolder | Command::TakenShortcuts => {}
     }
 }
 

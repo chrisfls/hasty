@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::remote::{Event, Remote};
 use crate::config::{self, Config, Prompt, Provider};
-use crate::{audio, catalog, decode, engine, history, ipc, postprocess, update, util};
+use crate::{audio, catalog, decode, engine, from_handy, history, ipc, postprocess, update, util};
 
 pub const SKILL: &str = include_str!("../skills/hasty/SKILL.md");
 
@@ -195,6 +195,7 @@ fn dispatch(a: &Args) -> Result<i32, String> {
             Ok(0)
         }
         "config" => config_cmd(a),
+        "import-handy" => import_handy(a.pos(1)),
         "history" => history_cmd(a),
         "log" => log_cmd(a),
         "provider" | "providers" => provider_cmd(a),
@@ -742,6 +743,24 @@ fn apply_side_effects(key: &str) {
     }
 }
 
+fn import_handy(from: Option<&str>) -> Result<i32, String> {
+    let from = from.map(PathBuf::from).or_else(from_handy::dir).ok_or("no Handy here; give its data folder, such as the `Data` of a portable one")?;
+    let done = from_handy::import(&from)?;
+    match &done.backup {
+        Some(b) => println!("imported the settings; the old ones are at {}", b.display()),
+        None => println!("the settings are Handy's already"),
+    }
+    println!("imported {} dictations", done.dictations);
+    if let Some(e) = &done.history_error {
+        eprintln!("hasty: the history stays behind: {e}");
+    }
+    if !done.left.is_empty() {
+        println!("not here, so left as it was: {}", done.left.join(", "));
+    }
+    println!("quit Handy, and turn off its Launch on Startup: both take the same shortcuts");
+    Ok(if done.history_error.is_some() { 1 } else { 0 })
+}
+
 // ---- history ---------------------------------------------------------------
 
 fn history_cmd(a: &Args) -> Result<i32, String> {
@@ -1148,6 +1167,7 @@ Models
 Settings
   hasty config [show] | path | edit | list [prefix] [--json]
   hasty config get <key> | set <key> <value> | choices <key> | reset [<key>] [--yes]
+  hasty import-handy [<data folder>]         Handy's settings, prompts, API keys and history
   hasty provider list | show | models | add | set | remove | use <name> | off | test [text]
       add <name> --kind apple              Apple Intelligence, on Macs with Apple Silicon
       add <name> --kind openai --base-url <url> --model-id <m> --api-key '%OPENAI_API_KEY%' [--structured]

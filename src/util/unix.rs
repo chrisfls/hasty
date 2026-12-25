@@ -6,8 +6,13 @@ use std::path::PathBuf;
 
 /// Local time as "YYYY-MM-DD HH:MM:SS".
 pub fn now_string() -> String {
+    local_time(unsafe { libc::time(std::ptr::null_mut()) } as i64)
+}
+
+/// Seconds since 1970 as "YYYY-MM-DD HH:MM:SS", local.
+pub fn local_time(secs: i64) -> String {
     unsafe {
-        let t = libc::time(std::ptr::null_mut());
+        let t = secs as libc::time_t;
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&t, &mut tm);
         format!(

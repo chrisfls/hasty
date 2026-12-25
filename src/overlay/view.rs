@@ -51,8 +51,8 @@ pub struct View<'a> {
     /// What to do about the notice.
     pub advice: &'a str,
     pub levels: &'a [f32; BARS],
-    /// Seconds recorded.
-    pub secs: u32,
+    /// Seconds recorded; None while the microphone is not ready.
+    pub secs: Option<u32>,
     /// Seconds since the pill appeared, for what moves.
     pub clock: f32,
     pub dark: bool,
@@ -146,7 +146,7 @@ fn session(v: &View, look: &Look, measure: Measure, f: &mut Frame) {
     }
     if recording {
         // Grey while the microphone sends nothing yet, or nothing at all.
-        let hears = v.levels.iter().any(|l| *l > 0.0);
+        let hears = v.secs.is_some() && v.levels.iter().any(|l| *l > 0.0);
         if hears {
             let pulse = 0.5 + 0.5 * (v.clock * 3.3).cos();
             f.shapes.push(Shape::Disc { x: 18.0, y: cy, r: 6.5, c: mix(look.back, look.accent, 0.12 + 0.18 * pulse) });
@@ -154,12 +154,21 @@ fn session(v: &View, look: &Look, measure: Measure, f: &mut Frame) {
         f.shapes.push(Shape::Disc { x: 18.0, y: cy, r: 3.5, c: if hears { look.accent } else { look.muted } });
         let left = f.w / 2.0 - 8.0 - (BARS as f32 * 7.0 - 3.0) / 2.0;
         for (i, l) in v.levels.iter().enumerate() {
-            let h = 3.0 + (l.sqrt() * 2.2).min(1.0) * 17.0;
+            let h = match v.secs {
+                Some(_) => 3.0 + (l.sqrt() * 2.2).min(1.0) * 17.0,
+                // A pulse from the middle says that the shortcut was heard.
+                None => {
+                    let out = (i as f32 - (BARS as f32 - 1.0) / 2.0).abs();
+                    4.5 + 1.5 * ((v.clock / 0.9 - out * 0.08) * std::f32::consts::TAU).sin()
+                }
+            };
             f.shapes.push(Shape::Bar { x: left + i as f32 * 7.0, y: cy - h / 2.0, w: 4.0, h, r: 2.0, c: if hears { look.accent } else { look.muted } });
         }
-        let s = format!("{}:{:02}", v.secs / 60, v.secs % 60);
-        let x = if v.pointer.is_some() { f.w - 39.0 } else { f.w - 18.0 };
-        f.shapes.push(Shape::Text { x, y: cy, size: 12.0, strong: false, c: look.muted, anchor: Anchor::Right, s });
+        if let Some(secs) = v.secs {
+            let s = format!("{}:{:02}", secs / 60, secs % 60);
+            let x = if v.pointer.is_some() { f.w - 39.0 } else { f.w - 18.0 };
+            f.shapes.push(Shape::Text { x, y: cy, size: 12.0, strong: false, c: look.muted, anchor: Anchor::Right, s });
+        }
     } else {
         // A ring of dots, the newest the brightest.
         let at = (v.clock * 11.0) as usize;
@@ -298,7 +307,7 @@ mod tests {
     }
 
     fn view(state: State) -> View<'static> {
-        View { state, text: "", label: "", advice: "", levels: &[0.1; BARS], secs: 65, clock: 1.0, dark: true, bottom: true, rtl: false, pointer: Some(None) }
+        View { state, text: "", label: "", advice: "", levels: &[0.1; BARS], secs: Some(65), clock: 1.0, dark: true, bottom: true, rtl: false, pointer: Some(None) }
     }
 
     #[test]
@@ -324,6 +333,15 @@ mod tests {
         assert_eq!(row(&up), up.h - ROW / 2.0);
         v.bottom = false;
         assert_eq!(row(&frame(&v, &seven)), ROW / 2.0);
+    }
+
+    #[test]
+    fn says_when_the_microphone_is_ready() {
+        let accent = |v: &View| frame(v, &seven).shapes.iter().any(|s| matches!(s, Shape::Bar { c, .. } if *c == DARK.accent));
+        let mut v = view(State::Recording);
+        assert!(accent(&v));
+        v.secs = None;
+        assert!(!accent(&v));
     }
 
     #[test]

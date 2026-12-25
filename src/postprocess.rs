@@ -175,10 +175,10 @@ fn chat(p: &Provider, path: &str, body: &serde_json::Value, until: Instant) -> R
 /// can read a command line, and the key must not be there.
 fn curl(p: &Provider, path: &str, body: Option<&str>, until: Instant) -> Result<String, String> {
     let argv = ["curl", "-sS", "--fail-with-body", "--config", "-"].map(String::from);
-    exec(&argv, &curl_config(p, path, body), "", until)
+    exec(&argv, &curl_config(p, path, body, crate::proxy::system()), "", until)
 }
 
-fn curl_config(p: &Provider, path: &str, body: Option<&str>) -> String {
+fn curl_config(p: &Provider, path: &str, body: Option<&str>, system: Option<crate::proxy::Proxy>) -> String {
     let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"").replace(['\r', '\n'], "");
     let key = expand_env(&p.api_key);
     let url = format!("{}/{path}", expand_env(&p.base_url).trim_end_matches('/'));
@@ -186,9 +186,14 @@ fn curl_config(p: &Provider, path: &str, body: Option<&str>) -> String {
     // through the proxy the system may have. This replaces curl's own reading
     // of NO_PROXY.
     let own = ["no_proxy", "NO_PROXY"].iter().find_map(|v| std::env::var(v).ok()).filter(|v| !v.is_empty());
-    let direct = own.map(|v| if v.trim() == "*" { v } else { format!("localhost,127.0.0.1,::1,{v}") }); // no-tr
+    let system = system.unwrap_or_default();
+    let direct = own.or(Some(system.direct).filter(|d| !d.is_empty())).map(|v| if v.trim() == "*" { v } else { format!("localhost,127.0.0.1,::1,{v}") }); // no-tr
     let direct = direct.as_deref().unwrap_or("localhost,127.0.0.1,::1"); // no-tr
     let mut lines = vec![format!("url = \"{}\"", quote(&url)), "connect-timeout = 10".into(), format!("noproxy = \"{}\"", quote(direct))];
+    let proxy = if url.to_lowercase().starts_with("https:") { system.https } else { system.http };
+    if !proxy.is_empty() {
+        lines.push(format!("proxy = \"{}\"", quote(&proxy)));
+    }
     let mut header = |h: String| lines.push(format!("header = \"{}\"", quote(&h)));
     if p.kind == "anthropic" {
         header(format!("x-api-key: {key}"));
@@ -362,11 +367,13 @@ mod tests {
     fn the_key_and_the_body_reach_curl_quoted() {
         let p = Provider { kind: "openai".into(), base_url: "https://x.test/v1/".into(), api_key: "k\"1".into(), ..Default::default() };
         let body = serde_json::json!({"text": "say \"hi\"\nC:\\dir"}).to_string();
-        let c = curl_config(&p, "chat", Some(&body));
+        let c = curl_config(&p, "chat", Some(&body), None);
         assert_eq!(c.lines().count(), 6);
         assert!(c.contains(r#"url = "https://x.test/v1/chat""#));
         assert!(c.contains(r#"header = "authorization: Bearer k\"1""#));
         assert!(c.contains(r#"data-binary = "{\"text\":\"say \\\"hi\\\"\\nC:\\\\dir\"}""#), "{c}");
+        let system = crate::proxy::Proxy { https: "proxy.test:8080".into(), ..Default::default() };
+        assert!(curl_config(&p, "chat", None, Some(system)).contains("proxy = \"proxy.test:8080\""));
     }
 
     #[test]

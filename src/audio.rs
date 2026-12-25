@@ -245,10 +245,16 @@ pub fn open(device_name: &str, channel: u16) -> Result<Mic, OpenError> {
     // cpal's default on ALSA is two short periods, which can overrun and lose
     // words while the model loads. Dictation can wait 100 ms, on the devices
     // that take it.
-    #[cfg(target_os = "linux")]
-    let stream = build(cpal::StreamConfig { buffer_size: cpal::BufferSize::Fixed(rate / 10), ..config.config() })
+    //
+    // Windows gets room for 500 ms, as in Handy: the microphone of a Remote
+    // Desktop comes in bursts that overrun the default, and half the speech is
+    // lost. Its callbacks still come at the pace of the device.
+    #[cfg(not(target_os = "macos"))]
+    let room = if cfg!(windows) { rate / 2 } else { rate / 10 };
+    #[cfg(not(target_os = "macos"))]
+    let stream = build(cpal::StreamConfig { buffer_size: cpal::BufferSize::Fixed(room), ..config.config() })
         .or_else(|_| build(config.config()))?;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     let stream = build(config.config())?;
     stream.play().map_err(OpenError::from)?;
     let name = name_of(&device).unwrap_or_default();
