@@ -149,10 +149,12 @@ impl App {
             });
             if f.sound_theme == "custom" {
                 ui::row(ui, "", "", |ui| {
-                    ui::text_field(ui, &mut f.custom_start, "start.wav"); // no-tr
+                    let r = ui::text_field(ui, &mut f.custom_start, "start.wav"); // no-tr
+                    ui::label(r, Some("start.wav".into())); // no-tr
                 });
                 ui::row(ui, "", "", |ui| {
-                    ui::text_field(ui, &mut f.custom_stop, "stop.wav"); // no-tr
+                    let r = ui::text_field(ui, &mut f.custom_stop, "stop.wav"); // no-tr
+                    ui::label(r, Some("stop.wav".into())); // no-tr
                 });
             }
             let t = &mut self.cfg.transcription;

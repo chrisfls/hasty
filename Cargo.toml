@@ -18,9 +18,11 @@ serde_json = "1.0.157"
 egui = { version = "0.38.1", default-features = false, features = ["monochrome_emoji_fonts"] }
 sha2 = "0.10"
 # Audio files for `hasty transcribe` and the history (Handy's formats).
-symphonia = { version = "0.5.5", default-features = false, features = ["aac", "alac", "isomp4", "mp3", "aiff", "flac", "vorbis", "ogg", "wav", "pcm"] }
+symphonia = { version = "0.5.5", default-features = false, features = ["aac", "alac", "isomp4", "mp3", "aiff", "flac", "vorbis", "ogg", "mkv", "caf", "wav", "pcm"] }
 # Opus voice notes, which symphonia cannot decode. Pure Rust, no cmake.
 opus-pure = "0.2"
+# The language of a transcript, when the model does not say, as in Handy.
+whatlang = "0.16"
 # The light VAD (vad_backend = "earshot").
 earshot = "1.2.2"
 # Chinese script conversion (transcription.chinese_script).
@@ -60,7 +62,9 @@ objc2 = "0.6"
 objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFString"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSEnumerator", "NSDate", "NSString", "NSRunLoop"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSRunningApplication", "NSResponder", "NSPasteboard", "NSPasteboardItem", "NSScreen"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSRunningApplication", "NSResponder", "NSPasteboard", "NSPasteboardItem", "NSScreen", "NSWindow"] }
+# What the pill may do to the app in front. Already in the tree through eframe.
+winit = { version = "0.30", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -87,6 +91,7 @@ features = [
   "Win32_System_Ole",
   "Win32_System_LibraryLoader",
   "Win32_System_Registry",
+  "Win32_System_RemoteDesktop",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
   "Win32_UI_Controls_Dialogs",

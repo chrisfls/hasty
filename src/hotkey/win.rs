@@ -1,7 +1,7 @@
 //! Windows: a low-level keyboard hook, or RegisterHotKey. The hook only
 //! compares a few integers and posts to a channel, so it never stalls typing.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -11,18 +11,57 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, SetWindowsHookExW, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, WH_KEYBOARD_LL,
+    CallNextHookEx, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, WH_KEYBOARD_LL,
     WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 use super::{send, Action, Combo, KeyEvent, ALT, BINDINGS, CTRL, HELD, HOOK, MODE, RECORDING, REGISTER, SHIFT, TX, WIN};
 
+/// In `dwExtraInfo` of the keys hasty sends. Those of other programs, such as
+/// a remapper's or a remote desktop's, are shortcuts like any other.
+pub const OURS: usize = 0x6861_7374;
+
+static INSTALLED: AtomicIsize = AtomicIsize::new(0);
+/// The cancel key, from the press that cancelled until its release.
+static CANCELLED: AtomicU32 = AtomicU32::new(0);
+
 /// Installs the hook on the calling thread, which must pump messages.
 pub fn install(tx: Sender<KeyEvent>) {
     let _ = TX.set(Mutex::new(tx));
-    unsafe {
-        let _: HHOOK = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0).expect("keyboard hook");
+    let h = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) }.expect("keyboard hook");
+    INSTALLED.store(h.0 as isize, Ordering::Relaxed);
+}
+
+/// Installs the hook anew: Windows can drop it without a word around sleep and
+/// a locked screen. On the thread that installed it.
+pub fn reinstall() {
+    if INSTALLED.load(Ordering::Relaxed) == 0 {
+        return;
     }
+    match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) } {
+        Ok(h) => {
+            let old = INSTALLED.swap(h.0 as isize, Ordering::Relaxed);
+            let _ = unsafe { UnhookWindowsHookEx(HHOOK(old as *mut _)) };
+            crate::log!("keyboard hook installed anew");
+        }
+        Err(e) => crate::log!("cannot install the keyboard hook anew: {e}"),
+    }
+    // The release of a key held before went to the other desktop.
+    CANCELLED.store(0, Ordering::Relaxed);
+    if HELD.lock().unwrap().take().is_some() {
+        send(KeyEvent::Up(Instant::now()));
+    }
+}
+
+/// An app that saw only Alt or Win go down and up opens its menu, or the Start
+/// menu. A key that means nothing, in between, prevents that.
+fn mask_modifiers() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY};
+    let key = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0xE8), dwFlags: flags, dwExtraInfo: OURS, ..Default::default() } },
+    };
+    unsafe { SendInput(&[key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)], std::mem::size_of::<INPUT>() as i32) };
 }
 
 fn mods_now() -> u8 {
@@ -49,7 +88,7 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
     if code >= 0 {
         let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
         // Our own SendInput (the paste) must pass through untouched.
-        if kb.flags & LLKHF_INJECTED == Default::default() && handle(kb.vkCode, wparam.0 as u32) {
+        if kb.dwExtraInfo != OURS && handle(kb.vkCode, wparam.0 as u32) {
             return LRESULT(1);
         }
     }
@@ -70,6 +109,12 @@ fn handle(vk: u32, msg: u32) -> bool {
             return true; // swallow auto-repeat and the release
         }
     }
+    if CANCELLED.load(Ordering::Relaxed) == vk {
+        if up {
+            CANCELLED.store(0, Ordering::Relaxed);
+        }
+        return true;
+    }
     if !down || MODE.load(Ordering::Relaxed) != HOOK {
         return false;
     }
@@ -84,9 +129,13 @@ fn handle(vk: u32, msg: u32) -> bool {
     if let Some(action) = action.filter(|_| !settings_focused()) {
         *held = Some((vk, action));
         send(KeyEvent::Down(action, Instant::now()));
+        if m & (ALT | WIN) != 0 {
+            mask_modifiers();
+        }
         return true;
     }
     if RECORDING.load(Ordering::Relaxed) && now == b.cancel {
+        CANCELLED.store(vk, Ordering::Relaxed);
         send(KeyEvent::Cancel);
         return true;
     }

@@ -27,14 +27,19 @@ pub fn run(cfg: &Config, text: &str) -> Result<String, String> {
         .ok_or_else(|| format!("no provider named '{}'", pp.provider))?;
     let t = Instant::now();
     let prompt = cfg.prompt().replace("${output}", text);
+    // For everything it takes, second tries included.
+    let until = t + Duration::from_secs(pp.timeout_secs.max(1));
     let r = match p.kind.as_str() {
-        "openai" if p.structured_output => structured(p, &cfg.prompt(), text, pp.timeout_secs).or_else(|e| {
+        "openai" if p.structured_output => structured(p, &cfg.prompt(), text, until).or_else(|e| {
+            if Instant::now() >= until || crate::worker::aborted() {
+                return Err(e);
+            }
             log!("structured output failed ({e}); asking again as plain text");
-            http(p, &prompt, pp.timeout_secs)
+            http(p, &prompt, until)
         }),
-        "openai" | "anthropic" => http(p, &prompt, pp.timeout_secs),
+        "openai" | "anthropic" => http(p, &prompt, until),
         _ if p.command.is_empty() => Err("empty command".into()),
-        _ => exec(&p.command, &prompt, text, pp.timeout_secs),
+        _ => exec(&p.command, &prompt, text, until),
     };
     let r = match r.map(|out| clean(&out)) {
         Ok(out) if !out.is_empty() => {
@@ -64,7 +69,7 @@ fn clean(s: &str) -> String {
 
 /// Handy's structured output: the prompt is the system message, the
 /// transcript the user message, and the reply JSON {"transcription": ...}.
-fn structured(p: &Provider, template: &str, transcript: &str, timeout: u64) -> Result<String, String> {
+fn structured(p: &Provider, template: &str, transcript: &str, until: Instant) -> Result<String, String> {
     let system = template.replace("${output}", "").trim().to_string();
     let mut body = serde_json::json!({
         "model": p.model,
@@ -74,7 +79,7 @@ fn structured(p: &Provider, template: &str, transcript: &str, timeout: u64) -> R
                 "description": "The cleaned and processed transcription text"}},
                 "required": ["transcription"], "additionalProperties": false}}},
     });
-    let out = without_reasoning(p, &mut body, |b| chat(p, "chat/completions", b, timeout))?;
+    let out = without_reasoning(p, &mut body, |b| chat(p, "chat/completions", b, until))?;
     let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| format!("bad response: {e}"))?;
     let content = clean(&reply(&v)?);
     Ok(match serde_json::from_str::<serde_json::Value>(&content) {
@@ -85,7 +90,7 @@ fn structured(p: &Provider, template: &str, transcript: &str, timeout: u64) -> R
 
 /// Chat request to an OpenAI-compatible or Anthropic API through curl, which
 /// ships with Windows 10+, macOS and Linux; no HTTP/TLS stack in hasty.
-fn http(p: &Provider, prompt: &str, timeout: u64) -> Result<String, String> {
+fn http(p: &Provider, prompt: &str, until: Instant) -> Result<String, String> {
     let anthropic = p.kind == "anthropic";
     let mut body = if anthropic {
         serde_json::json!({"model": p.model, "max_tokens": 4096, "messages": [{"role": "user", "content": prompt}]})
@@ -93,9 +98,9 @@ fn http(p: &Provider, prompt: &str, timeout: u64) -> Result<String, String> {
         serde_json::json!({"model": p.model, "messages": [{"role": "user", "content": prompt}]})
     };
     let out = if anthropic {
-        chat(p, "messages", &body, timeout)?
+        chat(p, "messages", &body, until)?
     } else {
-        without_reasoning(p, &mut body, |b| chat(p, "chat/completions", b, timeout))?
+        without_reasoning(p, &mut body, |b| chat(p, "chat/completions", b, until))?
     };
     let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| format!("bad response: {e}"))?;
     reply(&v)
@@ -154,28 +159,36 @@ fn reply(v: &serde_json::Value) -> Result<String, String> {
         None => v["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_string(),
     };
     if text.is_empty() {
-        return Err(format!("unexpected response: {v}"));
+        // Not the reply itself, which may hold what was said.
+        let has: Vec<&str> = v.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+        return Err(format!("unexpected response: no text in it, only {}", has.join(", ")));
     }
     Ok(text)
 }
 
 /// POSTs `body` to {base_url}/{path} with the provider's key; the reply body.
-fn chat(p: &Provider, path: &str, body: &serde_json::Value, timeout: u64) -> Result<String, String> {
-    curl(p, path, Some(&body.to_string()), timeout)
+fn chat(p: &Provider, path: &str, body: &serde_json::Value, until: Instant) -> Result<String, String> {
+    curl(p, path, Some(&body.to_string()), until)
 }
 
 /// Runs curl with everything on its stdin, as a config file: other programs
 /// can read a command line, and the key must not be there.
-fn curl(p: &Provider, path: &str, body: Option<&str>, timeout: u64) -> Result<String, String> {
+fn curl(p: &Provider, path: &str, body: Option<&str>, until: Instant) -> Result<String, String> {
     let argv = ["curl", "-sS", "--fail-with-body", "--config", "-"].map(String::from);
-    exec(&argv, &curl_config(p, path, body), "", timeout)
+    exec(&argv, &curl_config(p, path, body), "", until)
 }
 
 fn curl_config(p: &Provider, path: &str, body: Option<&str>) -> String {
     let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"").replace(['\r', '\n'], "");
     let key = expand_env(&p.api_key);
     let url = format!("{}/{path}", expand_env(&p.base_url).trim_end_matches('/'));
-    let mut lines = vec![format!("url = \"{}\"", quote(&url))];
+    // A server that is off fails soon, and one on this machine is never asked
+    // through the proxy the system may have. This replaces curl's own reading
+    // of NO_PROXY.
+    let own = ["no_proxy", "NO_PROXY"].iter().find_map(|v| std::env::var(v).ok()).filter(|v| !v.is_empty());
+    let direct = own.map(|v| if v.trim() == "*" { v } else { format!("localhost,127.0.0.1,::1,{v}") }); // no-tr
+    let direct = direct.as_deref().unwrap_or("localhost,127.0.0.1,::1"); // no-tr
+    let mut lines = vec![format!("url = \"{}\"", quote(&url)), "connect-timeout = 10".into(), format!("noproxy = \"{}\"", quote(direct))];
     let mut header = |h: String| lines.push(format!("header = \"{}\"", quote(&h)));
     if p.kind == "anthropic" {
         header(format!("x-api-key: {key}"));
@@ -192,7 +205,7 @@ fn curl_config(p: &Provider, path: &str, body: Option<&str>) -> String {
 
 /// The model ids the provider offers (GET {base_url}/models).
 pub fn list_models(p: &Provider) -> Result<Vec<String>, String> {
-    let out = curl(p, "models", None, 20)?;
+    let out = curl(p, "models", None, Instant::now() + Duration::from_secs(20))?;
     let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| format!("bad response: {e}"))?;
     let mut ids: Vec<String> = v["data"]
         .as_array()
@@ -225,7 +238,7 @@ fn collect(mut from: impl Read + Send + 'static) -> impl FnOnce() -> String {
     }
 }
 
-fn exec(argv: &[String], stdin: &str, transcript: &str, timeout: u64) -> Result<String, String> {
+fn exec(argv: &[String], stdin: &str, transcript: &str, until: Instant) -> Result<String, String> {
     let argv: Vec<String> = argv.iter().map(|a| expand_env(a)).collect();
     let program = resolve(&argv[0]).ok_or_else(|| format!("'{}' not found in PATH", argv[0]))?;
     let mut child = crate::util::quiet_command(&program)
@@ -245,7 +258,7 @@ fn exec(argv: &[String], stdin: &str, transcript: &str, timeout: u64) -> Result<
     let out = collect(child.stdout.take().unwrap());
     let err = collect(child.stderr.take().unwrap());
 
-    let deadline = Instant::now() + Duration::from_secs(timeout.max(1));
+    let began = Instant::now();
     let status = loop {
         if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
             break s;
@@ -254,9 +267,9 @@ fn exec(argv: &[String], stdin: &str, transcript: &str, timeout: u64) -> Result<
             let _ = child.kill();
             return Err("cancelled".into());
         }
-        if Instant::now() > deadline {
+        if Instant::now() > until {
             let _ = child.kill();
-            return Err(format!("timed out after {timeout}s"));
+            return Err(format!("timed out after {}s", began.elapsed().as_secs_f32().round()));
         }
         std::thread::sleep(Duration::from_millis(25));
     };
@@ -292,7 +305,7 @@ fn hook_in(dir: &std::path::Path, text: &str) -> String {
     } else {
         vec![path_s]
     };
-    match exec(&argv, text, text, 30) {
+    match exec(&argv, text, text, Instant::now() + Duration::from_secs(30)) {
         Ok(out) => {
             // One trailing newline goes, so `echo` does not submit a line.
             let out = out.strip_suffix('\n').unwrap_or(&out);
@@ -350,7 +363,7 @@ mod tests {
         let p = Provider { kind: "openai".into(), base_url: "https://x.test/v1/".into(), api_key: "k\"1".into(), ..Default::default() };
         let body = serde_json::json!({"text": "say \"hi\"\nC:\\dir"}).to_string();
         let c = curl_config(&p, "chat", Some(&body));
-        assert_eq!(c.lines().count(), 4);
+        assert_eq!(c.lines().count(), 6);
         assert!(c.contains(r#"url = "https://x.test/v1/chat""#));
         assert!(c.contains(r#"header = "authorization: Bearer k\"1""#));
         assert!(c.contains(r#"data-binary = "{\"text\":\"say \\\"hi\\\"\\nC:\\\\dir\"}""#), "{c}");

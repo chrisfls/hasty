@@ -110,7 +110,9 @@ fn download(r: &Release, dir: &Path, on: &dyn Fn(u8)) -> Result<PathBuf, String>
 /// Downloads `url` to `to`; `on` gets the bytes so far.
 fn curl(url: &str, to: &Path, on: &dyn Fn(u64)) -> Result<(), String> {
     let mut c = crate::util::quiet_command("curl")
-        .args(["-sSL", "--fail", "--retry", "2", "--connect-timeout", "15", "-o"])
+        .args(["-sSL", "--fail", "--retry", "2"])
+        .args(crate::util::CURL_STALLS)
+        .arg("-o")
         .arg(to)
         .arg(url)
         .stderr(std::process::Stdio::piped())

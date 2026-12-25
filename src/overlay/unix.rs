@@ -193,8 +193,12 @@ impl eframe::App for Pill {
         }
         if self.placed.is_none() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            if cfg!(not(target_os = "macos")) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            }
         }
+        #[cfg(target_os = "macos")]
+        float();
         self.placed = Some(want);
     }
 
@@ -281,6 +285,17 @@ fn screen_in_use(_scale: f32) -> Option<egui::Rect> {
     Some(egui::Rect::from_min_size(pos2(v.origin.x as f32, top as f32), vec2(v.size.width as f32, v.size.height as f32)))
 }
 
+/// Over every space and full-screen app, as Handy's panel.
+#[cfg(target_os = "macos")]
+fn float() {
+    use objc2_app_kit::{NSApplication, NSStatusWindowLevel, NSWindowCollectionBehavior as Behavior};
+    let Some(main) = objc2::MainThreadMarker::new() else { return };
+    for w in NSApplication::sharedApplication(main).windows() {
+        w.setCollectionBehavior(Behavior::CanJoinAllSpaces | Behavior::FullScreenAuxiliary | Behavior::Stationary | Behavior::IgnoresCycle);
+        w.setLevel(NSStatusWindowLevel);
+    }
+}
+
 fn load_fonts(ctx: &egui::Context, cfg: &crate::config::Config) {
     ctx.set_fonts(crate::settings::fonts());
     let mut codes = vec![i18n::code()];
@@ -306,7 +321,7 @@ fn load_fonts(ctx: &egui::Context, cfg: &crate::config::Config) {
 
 /// `hasty overlay`: the pill window, driven by the tray over stdin.
 pub fn child_main() -> i32 {
-    let cfg = crate::config::Config::load().unwrap_or_default();
+    let cfg = crate::config::Config::load_what_reads().0;
     i18n::init(&cfg.app.language);
     let now = Instant::now();
     let shared = Arc::new(Mutex::new(Shared {
@@ -336,6 +351,12 @@ pub fn child_main() -> i32 {
             // X11: out of the window manager's hands, or some give it the
             // focus and the text has nowhere to go.
             .with_override_redirect(true),
+        // The app you dictate into stays in front.
+        #[cfg(target_os = "macos")]
+        event_loop_builder: Some(Box::new(|b| {
+            use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+            b.with_activation_policy(ActivationPolicy::Accessory).with_activate_ignoring_other_apps(false);
+        })),
         ..Default::default()
     };
     let reader = shared.clone();

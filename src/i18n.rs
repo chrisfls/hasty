@@ -255,9 +255,11 @@ pub fn font_files(code: &str) -> Vec<std::path::PathBuf> {
         "zh-TW" => &["msjh.ttc", "mingliub.ttc", "msyh.ttc"],
         "ja" => &["YuGothM.ttc", "meiryo.ttc", "msgothic.ttc"],
         "ko" => &["malgun.ttf", "gulim.ttc"],
-        "hi" | "ne" => &["Nirmala.ttc", "Nirmala.ttf", "mangal.ttf"],
-        "th" => &["leelawui.ttf", "tahoma.ttf"],
-        "ar" | "he" | "hy" => &["segoeui.ttf", "tahoma.ttf", "arial.ttf"],
+        "hi" | "ne" | "bn" | "pa" | "gu" | "ta" | "te" | "kn" | "ml" | "si" => &["Nirmala.ttc", "Nirmala.ttf", "mangal.ttf"],
+        "th" | "lo" | "km" => &["leelawui.ttf", "tahoma.ttf"],
+        "my" => &["mmrtext.ttf"],
+        "am" => &["ebrima.ttf"],
+        "ar" | "he" | "hy" | "ka" => &["segoeui.ttf", "tahoma.ttf", "arial.ttf"],
         _ => &[],
     };
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()); // no-tr
@@ -276,6 +278,19 @@ pub fn font_files(code: &str) -> Vec<std::path::PathBuf> {
         "ar" => &["GeezaPro.ttc"],
         "he" => &["SFHebrew.ttf", "ArialHB.ttc"],
         "hy" => &["SFArmenian.ttf"],
+        "ka" => &["SFGeorgian.ttf"],
+        "bn" => &["KohinoorBangla.ttc"],
+        "gu" => &["KohinoorGujarati.ttc"],
+        "te" => &["KohinoorTelugu.ttc"],
+        "pa" => &["MuktaMahee.ttc"],
+        "kn" => &["NotoSansKannada.ttc"],
+        "my" => &["NotoSansMyanmar.ttc"],
+        "ta" => &["Supplemental/Tamil Sangam MN.ttc"],
+        "ml" => &["Supplemental/Malayalam Sangam MN.ttc"],
+        "si" => &["Supplemental/Sinhala Sangam MN.ttc"],
+        "lo" => &["Supplemental/Lao Sangam MN.ttf"],
+        "km" => &["Supplemental/Khmer Sangam MN.ttf"],
+        "am" => &["Supplemental/Kefa.ttc"],
         _ => &[],
     };
     names.iter().map(|n| std::path::Path::new("/System/Library/Fonts").join(n)).collect() // no-tr
@@ -287,7 +302,7 @@ pub fn font_files(code: &str) -> Vec<std::path::PathBuf> {
     let lang = match code {
         "zh" => "zh-cn",
         "zh-TW" => "zh-tw",
-        "ja" | "ko" | "hi" | "ne" | "th" | "ar" | "he" | "hy" => code,
+        "ja" | "ko" | "hi" | "ne" | "th" | "ar" | "he" | "hy" | "ka" | "bn" | "gu" | "te" | "pa" | "kn" | "my" | "ta" | "ml" | "si" | "lo" | "km" | "am" => code,
         _ => return Vec::new(),
     };
     let pattern = format!(":lang={lang}");
@@ -313,17 +328,48 @@ pub fn font_files(code: &str) -> Vec<std::path::PathBuf> {
     files
 }
 
-/// Shapes Arabic letters into their joined forms and puts right-to-left text
-/// in display order, since egui lays out text left to right only. Each line
-/// is reordered on its own.
+/// A language of each script in `text` that egui's fonts lack, for
+/// `font_files`.
+pub fn scripts_in(text: &str) -> std::collections::BTreeSet<&'static str> {
+    text.chars()
+        .filter(|c| *c as u32 >= 0x530)
+        .filter_map(|c| {
+            Some(match c as u32 {
+                0x0530..=0x058F => "hy",
+                0x0590..=0x05FF => "he",
+                0x0600..=0x06FF | 0x0750..=0x077F => "ar",
+                0x0900..=0x097F => "hi",
+                0x0980..=0x09FF => "bn",
+                0x0A00..=0x0A7F => "pa",
+                0x0A80..=0x0AFF => "gu",
+                0x0B80..=0x0BFF => "ta",
+                0x0C00..=0x0C7F => "te",
+                0x0C80..=0x0CFF => "kn",
+                0x0D00..=0x0D7F => "ml",
+                0x0D80..=0x0DFF => "si",
+                0x0E00..=0x0E7F => "th",
+                0x0E80..=0x0EFF => "lo",
+                0x1000..=0x109F => "my",
+                0x10A0..=0x10FF => "ka",
+                0x1200..=0x137F => "am",
+                0x1780..=0x17FF => "km",
+                0x3040..=0x30FF => "ja",
+                0xAC00..=0xD7AF | 0x1100..=0x11FF => "ko",
+                0x3400..=0x9FFF | 0xF900..=0xFAFF => "zh",
+                _ => return None,
+            })
+        })
+        .collect()
+}
+
+/// Puts text with Arabic or Hebrew in display order. egui shapes each word,
+/// so its letters stay in reading order here, but it lays the words out left
+/// to right only. Each line is reordered on its own.
 pub fn visual(s: &str) -> String {
-    if !s.chars().any(is_rtl_char) {
+    if !has_rtl(s) {
         return s.to_string();
     }
-    if s.contains('\n') {
-        return s.split('\n').map(visual_line).collect::<Vec<_>>().join("\n");
-    }
-    visual_line(s)
+    s.split('\n').map(|l| visual_line(l, is_rtl())).collect::<Vec<_>>().join("\n")
 }
 
 /// Whether `s` has Arabic or Hebrew letters.
@@ -331,14 +377,13 @@ pub fn has_rtl(s: &str) -> bool {
     s.chars().any(is_rtl_char)
 }
 
-fn visual_line(s: &str) -> String {
-    let shaped = shape_arabic(s);
-    // Split into runs of RTL and LTR text, then reverse the run order and the
-    // characters inside RTL runs. Neutral characters (spaces, punctuation)
-    // between two runs of the same direction join them.
-    let chars: Vec<char> = shaped.chars().collect();
+/// `rtl`: the line reads from the right even when it starts with a Latin word.
+fn visual_line(s: &str, rtl: bool) -> String {
+    let rtl = rtl || s.chars().find(|c| c.is_alphabetic()).is_some_and(is_rtl_char);
+    // Runs of one direction. The punctuation and spaces around a run read in
+    // the direction of the line.
     let mut runs: Vec<(bool, Vec<char>)> = Vec::new();
-    for &c in &chars {
+    for c in s.chars() {
         let dir = if is_rtl_char(c) {
             Some(true)
         } else if c.is_alphanumeric() {
@@ -350,35 +395,47 @@ fn visual_line(s: &str) -> String {
             (Some(d), Some((rd, v))) if *rd == d => v.push(c),
             (Some(d), _) => runs.push((d, vec![c])),
             (None, Some((_, v))) => v.push(c),
-            (None, None) => runs.push((true, vec![c])),
+            (None, None) => runs.push((rtl, vec![c])),
         }
     }
-    // Trailing neutrals of an LTR run belong to the RTL flow around it.
     let mut fixed: Vec<(bool, Vec<char>)> = Vec::new();
     for (d, mut v) in runs {
-        if !d {
-            let mut tail = Vec::new();
-            while v.last().is_some_and(|c| !c.is_alphanumeric() && !"%)]".contains(*c)) {
-                tail.push(v.pop().unwrap());
-            }
-            fixed.push((false, v));
-            if !tail.is_empty() {
-                tail.reverse();
-                fixed.push((true, tail));
-            }
-        } else {
-            fixed.push((true, v));
+        let mut tail = Vec::new();
+        while d != rtl && v.last().is_some_and(|c| !c.is_alphanumeric() && !is_rtl_char(*c) && !"%)]".contains(*c)) {
+            tail.push(v.pop().unwrap());
+        }
+        fixed.push((d, v));
+        if !tail.is_empty() {
+            tail.reverse();
+            fixed.push((rtl, tail));
         }
     }
+    if rtl {
+        fixed.reverse();
+    }
+    fixed.into_iter().map(|(d, v)| if d { from_the_right(&v) } else { v.into_iter().collect() }).collect()
+}
+
+/// The words of `v` from last to first, each still in reading order.
+fn from_the_right(v: &[char]) -> String {
+    let words = v.chunk_by(|a, b| is_rtl_char(*a) && is_rtl_char(*b));
     let mut out = String::new();
-    for (d, v) in fixed.into_iter().rev() {
-        if d {
-            out.extend(v.into_iter().rev().map(mirror));
+    for w in words.rev() {
+        if w.iter().any(|c| is_rtl_char(*c) && !is_digit(*c)) {
+            // egui turns the whole word around, but a number reads from the left.
+            for part in w.chunk_by(|a, b| is_digit(*a) == is_digit(*b)) {
+                if is_digit(part[0]) { out.extend(part.iter().rev()) } else { out.extend(part) }
+            }
         } else {
-            out.extend(v);
+            out.extend(w.iter().map(|c| mirror(*c)));
         }
     }
     out
+}
+
+/// The digits written with Arabic.
+fn is_digit(c: char) -> bool {
+    matches!(c, '\u{0660}'..='\u{0669}' | '\u{06F0}'..='\u{06F9}')
 }
 
 fn mirror(c: char) -> char {
@@ -399,115 +456,6 @@ fn mirror(c: char) -> char {
 
 fn is_rtl_char(c: char) -> bool {
     matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
-}
-
-/// (isolated, final, initial, medial) presentation forms; 0 = none.
-fn forms(c: char) -> Option<[u32; 4]> {
-    Some(match c {
-        'ء' => [0xFE80, 0, 0, 0],
-        'آ' => [0xFE81, 0xFE82, 0, 0],
-        'أ' => [0xFE83, 0xFE84, 0, 0],
-        'ؤ' => [0xFE85, 0xFE86, 0, 0],
-        'إ' => [0xFE87, 0xFE88, 0, 0],
-        'ئ' => [0xFE89, 0xFE8A, 0xFE8B, 0xFE8C],
-        'ا' => [0xFE8D, 0xFE8E, 0, 0],
-        'ب' => [0xFE8F, 0xFE90, 0xFE91, 0xFE92],
-        'ة' => [0xFE93, 0xFE94, 0, 0],
-        'ت' => [0xFE95, 0xFE96, 0xFE97, 0xFE98],
-        'ث' => [0xFE99, 0xFE9A, 0xFE9B, 0xFE9C],
-        'ج' => [0xFE9D, 0xFE9E, 0xFE9F, 0xFEA0],
-        'ح' => [0xFEA1, 0xFEA2, 0xFEA3, 0xFEA4],
-        'خ' => [0xFEA5, 0xFEA6, 0xFEA7, 0xFEA8],
-        'د' => [0xFEA9, 0xFEAA, 0, 0],
-        'ذ' => [0xFEAB, 0xFEAC, 0, 0],
-        'ر' => [0xFEAD, 0xFEAE, 0, 0],
-        'ز' => [0xFEAF, 0xFEB0, 0, 0],
-        'س' => [0xFEB1, 0xFEB2, 0xFEB3, 0xFEB4],
-        'ش' => [0xFEB5, 0xFEB6, 0xFEB7, 0xFEB8],
-        'ص' => [0xFEB9, 0xFEBA, 0xFEBB, 0xFEBC],
-        'ض' => [0xFEBD, 0xFEBE, 0xFEBF, 0xFEC0],
-        'ط' => [0xFEC1, 0xFEC2, 0xFEC3, 0xFEC4],
-        'ظ' => [0xFEC5, 0xFEC6, 0xFEC7, 0xFEC8],
-        'ع' => [0xFEC9, 0xFECA, 0xFECB, 0xFECC],
-        'غ' => [0xFECD, 0xFECE, 0xFECF, 0xFED0],
-        'ف' => [0xFED1, 0xFED2, 0xFED3, 0xFED4],
-        'ق' => [0xFED5, 0xFED6, 0xFED7, 0xFED8],
-        'ك' => [0xFED9, 0xFEDA, 0xFEDB, 0xFEDC],
-        'ل' => [0xFEDD, 0xFEDE, 0xFEDF, 0xFEE0],
-        'م' => [0xFEE1, 0xFEE2, 0xFEE3, 0xFEE4],
-        'ن' => [0xFEE5, 0xFEE6, 0xFEE7, 0xFEE8],
-        'ه' => [0xFEE9, 0xFEEA, 0xFEEB, 0xFEEC],
-        'و' => [0xFEED, 0xFEEE, 0, 0],
-        'ى' => [0xFEEF, 0xFEF0, 0, 0],
-        'ي' => [0xFEF1, 0xFEF2, 0xFEF3, 0xFEF4],
-        'ـ' => [0x0640, 0x0640, 0x0640, 0x0640],
-        _ => return None,
-    })
-}
-
-/// Arabic diacritics, which do not break joining.
-fn is_mark(c: char) -> bool {
-    matches!(c as u32, 0x064B..=0x065F | 0x0670)
-}
-
-fn shape_arabic(s: &str) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    let prev_joins = |i: usize| -> bool {
-        // Whether the letter before i (skipping marks) joins to the left.
-        let mut j = i;
-        while j > 0 {
-            j -= 1;
-            if is_mark(chars[j]) {
-                continue;
-            }
-            return forms(chars[j]).is_some_and(|f| f[2] != 0);
-        }
-        false
-    };
-    let next_letter = |i: usize| -> Option<char> { chars[i + 1..].iter().copied().find(|c| !is_mark(*c)) };
-    let mut out = String::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        let Some(f) = forms(c) else {
-            out.push(c);
-            i += 1;
-            continue;
-        };
-        let joins_prev = prev_joins(i);
-        // Lam + alef ligatures.
-        if c == 'ل' {
-            if let Some(n) = next_letter(i) {
-                let lig = match n {
-                    'آ' => Some((0xFEF5, 0xFEF6)),
-                    'أ' => Some((0xFEF7, 0xFEF8)),
-                    'إ' => Some((0xFEF9, 0xFEFA)),
-                    'ا' => Some((0xFEFB, 0xFEFC)),
-                    _ => None,
-                };
-                if let Some((iso, fin)) = lig {
-                    out.push(char::from_u32(if joins_prev { fin } else { iso }).unwrap());
-                    i += 1;
-                    while i < chars.len() && chars[i] != n {
-                        out.push(chars[i]);
-                        i += 1;
-                    }
-                    i += 1;
-                    continue;
-                }
-            }
-        }
-        let joins_next = f[2] != 0 && next_letter(i).is_some_and(|n| forms(n).is_some());
-        let form = match (joins_prev, joins_next) {
-            (true, true) if f[3] != 0 => f[3],
-            (true, _) if f[1] != 0 => f[1],
-            (false, true) if f[2] != 0 => f[2],
-            _ => f[0],
-        };
-        out.push(char::from_u32(form).unwrap_or(c));
-        i += 1;
-    }
-    out
 }
 
 #[cfg(test)]
@@ -534,16 +482,16 @@ mod tests {
 
     #[test]
     fn hebrew_reads_right_to_left() {
-        assert_eq!(visual("שלום"), "םולש");
+        // The words turn around, their letters don't: egui turns those.
+        assert_eq!(visual_line("שלום עולם, abc", false), "abc ,עולם שלום");
         assert_eq!(visual("abc"), "abc");
         // A Latin word inside stays in reading order.
-        assert_eq!(visual("של hasty"), "hasty לש");
-    }
-
-    #[test]
-    fn arabic_letters_join() {
-        // ب + ا: initial beh, final alef.
-        let s = shape_arabic("با");
-        assert_eq!(s, "\u{FE91}\u{FE8E}");
+        assert_eq!(visual_line("של hasty app (כן).", false), ".(כן) hasty app של");
+        // A line that starts with Latin reads from the left, unless the panel doesn't.
+        assert_eq!(visual_line("I said שלום עולם, twice", false), "I said עולם שלום, twice");
+        assert_eq!(visual_line("hasty של", true), "של hasty");
+        // Numbers read from the left.
+        assert_eq!(visual_line("سنة ١٢٣", false), "١٢٣ سنة");
+        assert_eq!(visual_line("و١٢٣", false), "و٣٢١");
     }
 }

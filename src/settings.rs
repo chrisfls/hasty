@@ -99,6 +99,7 @@ struct App {
     /// Interface language whose font is loaded.
     font_lang: String,
     fonts: HashSet<String>,
+    font_codes: HashSet<String>,
     all_fonts: bool,
     /// Which hotkey field waits for a key press.
     capturing: Option<&'static str>,
@@ -151,6 +152,11 @@ struct App {
     /// The provider's name while you type it.
     name_draft: Option<String>,
     show_key: bool,
+    models_quiet: bool,
+    /// There may be text in a script no font is loaded for.
+    new_text: bool,
+    no_permission: bool,
+    asked_permission: Instant,
     models_rx: Option<Receiver<Result<Vec<String>, String>>>,
     provider_models: Vec<String>,
     draft_for: String,
@@ -193,10 +199,10 @@ fn history_path() -> PathBuf {
 
 impl App {
     fn new(page: Page) -> Self {
-        let (cfg, error, broken) = match Config::load() {
-            Ok(c) => (c, String::new(), false),
-            Err(e) => (Config::default(), format!("{e}. Showing the defaults; fix the file or change a setting here to rewrite it."), true),
-        };
+        let (cfg, wrong) = Config::load_what_reads();
+        let cfg = cfg.with_a_model();
+        let broken = wrong.is_some();
+        let error = wrong.map(|e| format!("{e}. The other settings are in use; fix the file or change a setting here to rewrite it.")).unwrap_or_default();
         i18n::init(&cfg.app.language);
         let mut a = App {
             saved: cfg.clone(),
@@ -211,6 +217,7 @@ impl App {
             shown: page,
             font_lang: String::new(),
             fonts: HashSet::new(),
+            font_codes: HashSet::new(),
             all_fonts: false,
             capturing: None,
             capture: None,
@@ -245,6 +252,10 @@ impl App {
             name_draft: None,
             show_key: false,
             models_rx: None,
+            models_quiet: false,
+            new_text: true,
+            no_permission: !(util::microphone_allowed() && util::accessibility_allowed()),
+            asked_permission: Instant::now(),
             provider_models: Vec::new(),
             draft_for: String::new(),
             draft_name: String::new(),
@@ -281,14 +292,16 @@ impl App {
         self.edit_provider = pp.providers.iter().position(|p| p.name == pp.provider).unwrap_or(0);
         self.command = pp.providers.get(self.edit_provider).map(|p| p.command.join("\n")).unwrap_or_default();
         self.name_draft = None;
-        self.draft_for = "\u{0}".into();
-        self.creating = false;
+        // A prompt you are writing outlives a change from outside.
+        if !self.draft_open() {
+            self.draft_for = "\u{0}".into();
+        }
     }
 
     /// Puts the default file in place of the old one, which stays beside it.
     fn start_over(&mut self) -> Result<(), String> {
-        Config::start_over()?;
-        self.saved = Config::load()?;
+        Config::repair()?;
+        self.saved = Config::load()?.with_a_model();
         self.broken = false;
         self.error.clear();
         Ok(())
@@ -318,12 +331,12 @@ impl App {
         let m = mtime(&Config::path());
         if m != self.mtime {
             self.mtime = m;
-            match Config::load() {
+            match Config::load().map(Config::with_a_model) {
                 Ok(c) => {
                     self.cfg = c.clone();
-                    self.saved = c;
                     self.broken = false;
                     self.sync_buffers();
+                    self.saved = c;
                     self.error.clear();
                 }
                 Err(e) => {
@@ -353,8 +366,15 @@ impl App {
         } else {
             vec![code]
         };
+        self.add_fonts(ctx, codes.iter().map(String::as_str));
+    }
+
+    fn add_fonts<'a>(&mut self, ctx: &egui::Context, codes: impl Iterator<Item = &'a str>) {
         for c in codes {
-            for path in i18n::font_files(&c) {
+            if !self.font_codes.insert(c.into()) {
+                continue;
+            }
+            for path in i18n::font_files(c) {
                 if !path.exists() {
                     continue;
                 }
@@ -404,14 +424,16 @@ impl App {
             "translate" => (&mut self.cfg.hotkeys.transcribe_translate, default.transcribe_translate),
             _ => (&mut self.cfg.hotkeys.cancel, default.cancel),
         };
-        let mut start = false;
+        let (mut start, mut elsewhere) = (false, false);
         let name = tr(label);
         ui::row(ui, label, desc, |ui| {
             if ui::icon_button_if(ui, *value != def, icons::RESET, trf("Reset {{setting}} to default", &[("setting", &name)])).clicked() {
                 *value = def.clone();
             }
             let text = if capturing {
-                RichText::new(tr("Press keys...")).italics().color(ui::ink(ui, ACCENT))
+                // The keys held so far, as Handy shows them.
+                let held = ui.input(|i| ui::held_keys(i.modifiers, i.key_down(egui::Key::SuperLeft) || i.key_down(egui::Key::SuperRight)));
+                RichText::new(if held.is_empty() { tr("Press keys...") } else { format!("{held} + …") }).italics().color(ui::ink(ui, ACCENT))
             } else if value.is_empty() {
                 RichText::new("—").weak() // no-tr
             } else {
@@ -423,7 +445,12 @@ impl App {
             if b.clicked() {
                 start = true;
             }
+            elsewhere = !b.contains_pointer() && ui.input(|i| i.pointer.primary_pressed());
         });
+        if capturing && elsewhere {
+            self.capturing = None;
+            return;
+        }
         if start {
             self.capturing = if capturing { None } else { Some(field) };
             self.pressed = None;
@@ -454,12 +481,11 @@ impl App {
     }
 }
 
-/// .gguf files in the models folder that are not catalog models.
+/// Speech models on disk that are not in the catalog.
 fn custom_models(catalog: &[catalog::Entry]) -> Vec<String> {
     crate::config::available_models()
         .into_iter()
         .filter(|m| !catalog.iter().any(|e| e.is_selected(m) || Path::new(m).file_name().is_some_and(|f| f.to_string_lossy() == e.file)))
-        .filter(|m| Path::new(m).is_absolute() || m.ends_with(".gguf"))
         .collect()
 }
 
@@ -503,6 +529,54 @@ impl App {
 
     fn page_title(&self) -> String {
         PAGES.iter().find(|(p, ..)| *p == self.page).map(|(_, _, n, _)| tr(n)).unwrap_or_default()
+    }
+
+    /// What went wrong, and a permission that is gone, above the page and in
+    /// sight wherever it is scrolled to.
+    fn alerts(&mut self, ui: &mut egui::Ui) {
+        if self.asked_permission.elapsed() >= Duration::from_secs(1) {
+            self.asked_permission = Instant::now();
+            self.no_permission = !(util::microphone_allowed() && util::accessibility_allowed());
+        }
+        let withheld = self.no_permission && self.page != Page::Welcome;
+        if !withheld && self.error.is_empty() {
+            return;
+        }
+        let w = (ui.available_width() - 48.0).min(MAX_W);
+        let pad = ((ui.available_width() - w) / 2.0).max(24.0);
+        ui.add_space(14.0);
+        ui.horizontal_top(|ui| {
+            ui.add_space(pad);
+            ui::column(ui, |ui| {
+                ui.set_width(w);
+                if withheld {
+                    self.permission_card(ui, true);
+                }
+                if self.error.is_empty() {
+                    return;
+                }
+                let mut close = false;
+                egui::Frame::new()
+                    .fill(DANGER.gamma_multiply(0.15))
+                    .stroke(Stroke::new(1.0, DANGER.gamma_multiply(0.5)))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.with_layout(ui::trail(Align::Min), |ui| {
+                            close = ui::icon_button(ui, icons::CLOSE, tr("Close")).clicked();
+                            ui::column(ui, |ui| {
+                                let r = ui::wrapped(ui, RichText::new(&self.error).color(ui::ink(ui, DANGER)), true);
+                                // A screen reader says it at once.
+                                ui.ctx().accesskit_node_builder(r.id, |n| n.set_live(egui::accesskit::Live::Assertive));
+                            });
+                        });
+                    });
+                if close {
+                    self.error.clear();
+                }
+            });
+        });
     }
 
     fn draw_page(&mut self, ui: &mut egui::Ui) {
@@ -558,6 +632,13 @@ impl eframe::App for App {
             i18n::init(&self.applied_language);
         }
         self.load_fonts(&ctx, false);
+        if std::mem::take(&mut self.new_text) {
+            let mut scripts: std::collections::BTreeSet<&str> = self.history.iter().flat_map(|e| i18n::scripts_in(&e.text)).collect();
+            if let Some((Ok(t) | Err(t), _)) = &self.test_output {
+                scripts.extend(i18n::scripts_in(t));
+            }
+            self.add_fonts(&ctx, scripts.into_iter());
+        }
         // What waits for an answer ends with its page.
         if self.shown != self.page {
             self.shown = self.page;
@@ -593,7 +674,10 @@ impl eframe::App for App {
         }
         let pl = p(ui);
         if self.page == Page::Welcome {
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(pl.page)).show(ui, |ui| self.page_welcome(ui));
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(pl.page)).show(ui, |ui| {
+                self.alerts(ui);
+                self.page_welcome(ui);
+            });
             self.save();
             ctx.request_repaint_after(Duration::from_secs(1));
             return;
@@ -629,7 +713,9 @@ impl eframe::App for App {
                 }
             }));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pl.page)).show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            self.alerts(ui);
+            // Each page keeps its place.
+            egui::ScrollArea::vertical().id_salt(self.page as u8).auto_shrink([false, false]).show(ui, |ui| {
                 let w = (ui.available_width() - 48.0).min(MAX_W);
                 let pad = ((ui.available_width() - w) / 2.0).max(24.0);
                 ui.horizontal_top(|ui| {
@@ -653,27 +739,6 @@ impl eframe::App for App {
                             }
                         });
                         ui.add_space(10.0);
-                        if !self.error.is_empty() {
-                            let mut close = false;
-                            egui::Frame::new()
-                                .fill(DANGER.gamma_multiply(0.15))
-                                .stroke(Stroke::new(1.0, DANGER.gamma_multiply(0.5)))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(Margin::same(10))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        ui::wrapped(ui, RichText::new(&self.error).color(ui::ink(ui, DANGER)), false);
-                                        ui.with_layout(ui::trail(Align::Center), |ui| {
-                                            close = ui::icon_button(ui, icons::CLOSE, tr("Close")).clicked();
-                                        });
-                                    });
-                                });
-                            if close {
-                                self.error.clear();
-                            }
-                            ui.add_space(10.0);
-                        }
                         self.draw_page(ui);
                         ui.add_space(24.0);
                     });
@@ -761,6 +826,10 @@ mod tests {
         app.cfg = Config { post_process: app.cfg.post_process.clone(), ..Config::default() };
         app.cfg.app.experimental = true;
         app.cfg.app.debug_mode = true;
+        app.cfg.output.paste_method = "external_script".into();
+        app.cfg.feedback.sound_theme = "custom".into();
+        app.no_permission = true;
+        app.error = "Text.".into(); // no-tr
         app.cfg.transcription.spoken_languages = vec!["en".into(), "pt".into()];
         app.cfg.transcription.custom_words = vec!["Claude".into()]; // no-tr
         app.history = vec![crate::history::Entry { time: "2026-01-02 03:04:05".into(), text: "Text.".into(), ..Default::default() }]; // no-tr
@@ -780,6 +849,7 @@ mod tests {
                 let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(940.0, 4000.0))), ..Default::default() };
                 let mut out = ctx.run_ui(input, |ui| {
                     app.footer(ui);
+                    app.alerts(ui);
                     app.draw_page(ui);
                 });
                 out.textures_delta.clear();

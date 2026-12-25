@@ -294,6 +294,19 @@ impl App {
         }
         // A preview shows it and asks for nothing.
         let real = !self.welcome_previewing();
+        let (mic, keys) = self.permission_card(ui, real);
+        match (mic, keys) {
+            _ if !real => Ok(()),
+            (true, true) => Ok(()),
+            (false, true) => Err(tr("Allow the microphone to continue")),
+            _ => Err(tr("Allow both to continue")),
+        }
+    }
+
+    /// The permissions and what to do about each; `real` buttons ask. Returns
+    /// whether the microphone and the keyboard are allowed.
+    pub(super) fn permission_card(&mut self, ui: &mut egui::Ui, real: bool) -> (bool, bool) {
+        let mac = cfg!(target_os = "macos");
         let (mic, keys) = (util::microphone_allowed(), util::accessibility_allowed());
         let state = |ui: &mut egui::Ui, allowed: bool, asks: bool| {
             if allowed {
@@ -324,12 +337,7 @@ impl App {
             }
         });
         ui.ctx().request_repaint_after(Duration::from_secs(1));
-        match (mic, keys) {
-            _ if !real => Ok(()),
-            (true, true) => Ok(()),
-            (false, true) => Err(tr("Allow the microphone to continue")),
-            _ => Err(tr("Allow both to continue")),
-        }
+        (mic, keys)
     }
 
     fn welcome_model(&mut self, ui: &mut egui::Ui) -> Result<(), String> {

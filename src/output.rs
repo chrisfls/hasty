@@ -45,13 +45,28 @@ fn with_clipboard<T>(f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboar
 enum Saved {
     Text(String),
     Image(arboard::ImageData<'static>),
+    /// Nothing, or something other than text and images.
+    Nothing,
+    /// It could not be read.
+    Unknown,
 }
 
-fn get_clipboard() -> Option<Saved> {
-    if let Some(t) = with_clipboard(|c| c.get_text()).ok().filter(|t| !t.is_empty()) {
-        return Some(Saved::Text(t));
+fn get_clipboard() -> Saved {
+    use arboard::Error::ContentNotAvailable;
+    // Whether what is there is no `T`; other errors say nothing about it.
+    let read = |r: Result<Saved, arboard::Error>| Ok(match r {
+        Err(ContentNotAvailable) => Saved::Nothing,
+        r => r?,
+    });
+    let text = with_clipboard(|c| read(c.get_text().map(Saved::Text)));
+    #[cfg(target_os = "linux")]
+    let text = if matches!(text, Ok(Saved::Text(_))) { text } else { wl_paste(false).map(Saved::Text).map_or(text, Ok) };
+    match text {
+        Ok(Saved::Text(t)) if !t.is_empty() => return Saved::Text(t),
+        Err(_) => return Saved::Unknown,
+        _ => {}
     }
-    with_clipboard(|c| c.get_image()).ok().map(Saved::Image)
+    with_clipboard(|c| read(c.get_image().map(Saved::Image))).unwrap_or(Saved::Nothing)
 }
 
 fn put_clipboard(text: &str) -> Result<(), String> {
@@ -79,6 +94,36 @@ fn wl_copy(text: &str, primary: bool) -> bool {
     c.status().is_ok_and(|s| s.success())
 }
 
+/// The text wl-paste reads, for compositors where arboard cannot. A program
+/// that does not hand its selection over must not hold up the paste.
+#[cfg(target_os = "linux")]
+fn wl_paste(primary: bool) -> Option<String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    if !unix::wayland() {
+        return None;
+    }
+    let mut c = Command::new("wl-paste");
+    c.args(["--no-newline", "--type", "text"]);
+    if primary {
+        c.arg("--primary");
+    }
+    let mut c = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut out = c.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut s = Vec::new();
+        let _ = out.read_to_end(&mut s);
+        let _ = tx.send(s);
+    });
+    let said = rx.recv_timeout(Duration::from_millis(500)).ok();
+    if said.is_none() {
+        let _ = c.kill();
+    }
+    let ok = c.wait().is_ok_and(|s| s.success());
+    said.filter(|_| ok).and_then(|s| String::from_utf8(s).ok()).filter(|t| !t.is_empty())
+}
+
 /// The PRIMARY selection (middle click). Shift+Insert reads it in many
 /// terminals, the clipboard in GUI apps, so that paste sets both (Handy does
 /// the same). Returns what to put back.
@@ -87,7 +132,8 @@ mod primary {
     use arboard::{GetExtLinux, LinuxClipboardKind, SetExtLinux};
 
     pub fn get() -> Option<String> {
-        super::with_clipboard(|c| c.get().clipboard(LinuxClipboardKind::Primary).text()).ok().filter(|t| !t.is_empty())
+        let t = super::with_clipboard(|c| c.get().clipboard(LinuxClipboardKind::Primary).text()).ok();
+        t.filter(|t| !t.is_empty()).or_else(|| super::wl_paste(true))
     }
 
     pub fn set(text: &str) -> Result<(), String> {
@@ -190,7 +236,7 @@ pub fn deliver(cfg: &Config, text: &str) -> Result<(), String> {
                     Err(e) => log!("reliable paste unavailable ({e}); using the plain paste"),
                 }
             }
-            let previous = if keep_clipboard { get_clipboard() } else { None };
+            let previous = if keep_clipboard { get_clipboard() } else { Saved::Unknown };
             #[cfg(target_os = "linux")]
             let previous_primary = if m == "shift_insert" {
                 let p = primary::get();
@@ -205,14 +251,15 @@ pub fn deliver(cfg: &Config, text: &str) -> Result<(), String> {
                 // The target app reads the clipboard asynchronously; give it time.
                 std::thread::sleep(after);
                 match previous {
-                    Some(Saved::Text(prev)) => set_clipboard(&prev),
-                    Some(Saved::Image(prev)) => {
+                    Saved::Text(prev) => set_clipboard(&prev),
+                    Saved::Image(prev) => {
                         let _ = with_clipboard(|c| c.set_image(prev));
                     }
                     // Nothing was there: don't leave the transcript behind.
-                    None => {
+                    Saved::Nothing => {
                         let _ = with_clipboard(|c| c.clear());
                     }
+                    Saved::Unknown => {}
                 }
             }
             #[cfg(target_os = "linux")]

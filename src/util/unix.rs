@@ -59,6 +59,14 @@ pub fn autostart_enabled() -> bool {
     autostart_file().exists()
 }
 
+/// Whether the entry starts a file that is no longer there.
+pub fn autostart_broken() -> bool {
+    let body = std::fs::read_to_string(autostart_file()).unwrap_or_default();
+    let (from, to) = if cfg!(target_os = "macos") { ("<array><string>", "</string>") } else { ("Exec=\"", "\"") };
+    let exe = body.split_once(from).and_then(|(_, rest)| rest.split_once(to)).map(|(exe, _)| exe);
+    exe.is_some_and(|e| !std::path::Path::new(e).exists())
+}
+
 pub fn set_autostart(on: bool) {
     let file = autostart_file();
     if !on {
@@ -192,7 +200,6 @@ pub fn take_stdout() -> std::io::Result<std::fs::File> {
     }
 }
 
-/// `pkill -USR2 hasty` reaches the engine too; only the tray acts on it.
 pub fn ignore_signals() {
     unsafe {
         libc::signal(libc::SIGUSR1, libc::SIG_IGN);

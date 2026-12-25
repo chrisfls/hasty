@@ -219,7 +219,7 @@ impl Config {
         let mut base: toml::Table = toml::from_str(&default_config()).map_err(|e| e.to_string())?;
         let user: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
         merge(&mut base, user);
-        toml::Value::Table(base).try_into().map_err(|e: toml::de::Error| e.to_string())
+        toml::Value::Table(base).try_into().map_err(|e: toml::de::Error| e.to_string().split_whitespace().collect::<Vec<_>>().join(" "))
     }
 
     /// Where hasty keeps everything. Portable mode, as in Handy: with a file
@@ -257,12 +257,66 @@ impl Config {
         Self::dir().join("config.toml")
     }
 
+    /// Makes the folder, for this user's eyes only: it has API keys, texts
+    /// and recordings.
+    pub fn make_dir() {
+        let dir = Self::dir();
+        let _ = std::fs::create_dir_all(&dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    /// The settings of the file, and what is wrong with it. One bad value
+    /// leaves the others alone.
+    pub fn load_what_reads() -> (Config, Option<String>) {
+        match Self::load() {
+            Ok(c) => (c, None),
+            Err(e) => (Self::salvage(&String::from_utf8_lossy(&std::fs::read(Self::path()).unwrap_or_default())), Some(e)),
+        }
+    }
+
+    /// With another installed model when the chosen one's file is gone. That
+    /// is never saved: the file may come back, with its drive.
+    pub fn with_a_model(mut self) -> Config {
+        if let Some(m) = crate::catalog::instead_of_missing(&self) {
+            self.engine.model = m;
+        }
+        self
+    }
+
+    /// The defaults with each value of `text` that is valid on its own.
+    fn salvage(text: &str) -> Config {
+        let mut good = toml::Table::new();
+        let parsed = |t: &toml::Table| Self::parse(&toml::to_string(t).unwrap_or_default()).ok();
+        for (section, v) in text.parse::<toml::Table>().unwrap_or_default() {
+            let toml::Value::Table(keys) = v else { continue };
+            for (key, v) in keys {
+                let mut with = good.clone();
+                if let toml::Value::Table(t) = with.entry(section.clone()).or_insert_with(|| toml::Table::new().into()) {
+                    t.insert(key, v);
+                }
+                if parsed(&with).is_some() {
+                    good = with;
+                }
+            }
+        }
+        parsed(&good).unwrap_or_default()
+    }
+
+    /// Holds other hasty processes off the file until dropped.
+    fn lock() -> Option<std::fs::File> {
+        crate::util::lock_file(&Self::path().with_extension("lock"))
+    }
+
     /// Reads the config, writing the defaults on first run.
     pub fn load() -> Result<Config, String> {
         let path = Self::path();
         if !path.exists() {
-            let _ = std::fs::create_dir_all(Self::dir());
-            std::fs::write(&path, &*default_config()).map_err(|e| e.to_string())?;
+            Self::make_dir();
+            crate::util::write_whole(&path, &default_config()).map_err(|e| e.to_string())?;
         }
         let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
         Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
@@ -316,7 +370,11 @@ impl Config {
     /// user's comments and layout everywhere else.
     pub fn save_over(&self, old: &Config) -> Result<(), String> {
         let path = Self::path();
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|_| default_config().into_owned());
+        let _lock = Self::lock();
+        let text = match std::fs::read_to_string(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => default_config().into_owned(),
+            r => r.map_err(|e| format!("{}: {e}", path.display()))?,
+        };
         let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
         let new = toml::Value::try_from(self).map_err(|e| e.to_string())?;
         let old = toml::Value::try_from(old).map_err(|e| e.to_string())?;
@@ -335,15 +393,26 @@ impl Config {
                 doc[section.as_str()][key.as_str()] = to_item(key, v)?;
             }
         }
-        std::fs::write(&path, doc.to_string()).map_err(|e| e.to_string())
+        crate::util::write_whole(&path, &doc.to_string()).map_err(|e| e.to_string())
     }
 
     /// Writes the default file. Returns where the old one is.
     pub fn start_over() -> Result<PathBuf, String> {
         let path = Self::path();
         let backup = path.with_extension("toml.bak");
-        let _ = std::fs::copy(&path, &backup);
-        std::fs::write(&path, &*default_config()).map_err(|e| e.to_string())?;
+        if path.exists() {
+            std::fs::copy(&path, &backup).map_err(|e| format!("{}: {e}", backup.display()))?;
+        }
+        crate::util::write_whole(&path, &default_config()).map_err(|e| e.to_string())?;
+        Ok(backup)
+    }
+
+    /// Replaces a file that cannot be read with what could be read of it.
+    /// Returns where the old one is.
+    pub fn repair() -> Result<PathBuf, String> {
+        let (good, _) = Self::load_what_reads();
+        let backup = Self::start_over()?;
+        good.save_over(&Config::default())?;
         Ok(backup)
     }
 
@@ -438,7 +507,7 @@ pub fn available_models() -> Vec<String> {
             for snap in snaps.flatten() {
                 for f in std::fs::read_dir(snap.path()).into_iter().flatten().flatten() {
                     let file = f.file_name().to_string_lossy().into_owned();
-                    if file.ends_with(".gguf") && !file.contains("vad") {
+                    if file.ends_with(".gguf") && !file.contains("vad") && is_speech_model(&f.path()) {
                         out.push(format!("{owner}/{r}/{file}"));
                     }
                 }
@@ -447,7 +516,8 @@ pub fn available_models() -> Vec<String> {
     }
     for f in std::fs::read_dir(models_dir()).into_iter().flatten().flatten() {
         let file = f.file_name().to_string_lossy().into_owned();
-        if file.ends_with(".gguf") {
+        // Whisper's older files too, which the engine reads.
+        if file.ends_with(".gguf") || (file.ends_with(".bin") && head(&f.path(), 4) == *b"lmgg") {
             out.push(file);
         }
     }
@@ -458,6 +528,39 @@ pub fn available_models() -> Vec<String> {
     out.sort();
     out.dedup();
     out
+}
+
+fn head(path: &std::path::Path, n: u64) -> Vec<u8> {
+    use std::io::Read;
+    let mut v = Vec::new();
+    let _ = std::fs::File::open(path).and_then(|f| f.take(n).read_to_end(&mut v));
+    v
+}
+
+/// Whether the engine can transcribe with the .gguf file at `path`, going by
+/// its general.architecture: the Hugging Face cache has the chat models of
+/// other programs too. One that does not say it first is let through.
+fn is_speech_model(path: &std::path::Path) -> bool {
+    const SPEECH: [&str; 20] = [
+        "canary", "canary_qwen", "cohere_asr", "cohere_v2", "funasr_nano", "gigaam", "granite_speech", "granite_speech5_ctc", "granite_speech_nar", "medasr",
+        "moonshine", "moonshine_streaming", "moss", "parakeet", "qwen3_asr", "sava", "sensevoice", "voxtral", "voxtral_realtime", "whisper",
+    ];
+    architecture(&head(path, 256)).is_none_or(|a| SPEECH.contains(&a.as_str()))
+}
+
+/// The value of general.architecture, when it is the first key of a GGUF
+/// file, as writers put it.
+fn architecture(h: &[u8]) -> Option<String> {
+    let text = |at: usize| {
+        let n = u64::from_le_bytes(h.get(at..at + 8)?.try_into().ok()?) as usize;
+        Some((h.get(at + 8..(at + 8).checked_add(n)?)?, at + 8 + n))
+    };
+    // Magic, version, and the numbers of tensors and keys.
+    h.starts_with(b"GGUF").then_some(())?;
+    let (key, at) = text(24)?;
+    // 8 is a string.
+    (key == b"general.architecture" && h.get(at..at + 4)? == 8u32.to_le_bytes()).then_some(())?;
+    Some(String::from_utf8_lossy(text(at + 4)?.0).into_owned())
 }
 
 /// Allowed values of the settings that take one of a fixed set.
@@ -532,6 +635,31 @@ fn to_item(key: &str, v: &toml::Value) -> Result<toml_edit::Item, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_what_a_model_is() {
+        let mut h = b"GGUF\x03\0\0\0".to_vec();
+        h.extend([0; 16]);
+        let text = |h: &mut Vec<u8>, s: &str| {
+            h.extend((s.len() as u64).to_le_bytes());
+            h.extend(s.as_bytes());
+        };
+        text(&mut h, "general.architecture");
+        h.extend(8u32.to_le_bytes());
+        text(&mut h, "llama");
+        assert_eq!(architecture(&h).as_deref(), Some("llama"));
+        assert_eq!(architecture(&h[..h.len() - 1]), None);
+        assert_eq!(architecture(b"lmgg"), None);
+    }
+
+    #[test]
+    fn one_bad_value_leaves_the_others() {
+        let text = "[audio]\nmicrophone = \"Desk\"\nchannel = \"two\"\n[history]\nlimit = 7\n[nonsense]\na = 1\n";
+        assert!(Config::parse(text).is_err());
+        let c = Config::salvage(text);
+        assert_eq!((c.audio.microphone.as_str(), c.audio.channel, c.history.limit), ("Desk", Config::default().audio.channel, 7));
+        assert_eq!(Config::salvage("[audio\n"), Config::default());
+    }
 
     #[test]
     fn defaults_parse_and_merge() {

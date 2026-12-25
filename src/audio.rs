@@ -2,8 +2,9 @@
 //! while recording, so the mic indicator stays off and no audio thread runs
 //! while idle.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
@@ -24,13 +25,11 @@ pub struct Mic {
     _stream: cpal::Stream,
     buf: Arc<Mutex<Captured>>,
     armed: Arc<AtomicBool>,
-    /// The stream died, such as when the device was unplugged.
-    failed: Arc<AtomicBool>,
+    pulse: Arc<Pulse>,
     rate: u32,
     pub device: String,
     pub channel: u16,
-    /// Name of the opened input device, for AirPods mode.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// Name of the opened input device.
     name: String,
     /// Silent output holding a Bluetooth headset while recording.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -77,7 +76,12 @@ fn find_input(device_name: &str) -> Option<cpal::Device> {
     // The name first: supports_input opens the device.
     host.devices()
         .ok()
-        .and_then(|mut it| it.find(|d| name_of(d).is_some_and(|n| n.contains(device_name)) && d.supports_input()))
+        .and_then(|it| {
+            // The exact name wins over one that only contains it.
+            let mut near: Vec<_> = it.filter_map(|d| name_of(&d).filter(|n| n.contains(device_name)).map(|n| (n != device_name, d))).collect();
+            near.sort_by_key(|(partial, _)| *partial);
+            near.into_iter().map(|(_, d)| d).find(|d| d.supports_input())
+        })
         .or_else(|| host.default_input_device())
 }
 
@@ -144,6 +148,37 @@ impl std::fmt::Display for OpenError {
     }
 }
 
+/// Whether a stream still delivers.
+struct Pulse {
+    began: Instant,
+    /// Milliseconds from `began` to the last sound.
+    last: AtomicU64,
+    /// Sound came in since the microphone was armed.
+    heard: AtomicBool,
+    error: AtomicBool,
+}
+
+impl Default for Pulse {
+    fn default() -> Self {
+        Pulse { began: Instant::now(), last: AtomicU64::new(0), heard: AtomicBool::new(false), error: AtomicBool::new(false) }
+    }
+}
+
+impl Pulse {
+    fn now(&self) -> u64 {
+        self.began.elapsed().as_millis() as u64
+    }
+
+    fn failed(&self, now: u64) -> bool {
+        let limit = if self.error.load(Ordering::Relaxed) { 700 } else { 5000 };
+        now.saturating_sub(self.last.load(Ordering::Relaxed)) > limit
+    }
+}
+
+fn default_input() -> Option<String> {
+    cpal::default_host().default_input_device().and_then(|d| name_of(&d))
+}
+
 /// Opens `device_name`; `channel` 0 averages every channel, n records
 /// channel n only.
 pub fn open(device_name: &str, channel: u16) -> Result<Mic, OpenError> {
@@ -164,10 +199,14 @@ pub fn open(device_name: &str, channel: u16) -> Result<Mic, OpenError> {
 
     let sink = buf.clone();
     let on = armed.clone();
+    let pulse = Arc::new(Pulse::default());
+    let beat = pulse.clone();
     let push = move |mono: &mut dyn Iterator<Item = f32>| {
+        beat.last.store(beat.now(), Ordering::Relaxed);
         if !on.load(Ordering::Relaxed) {
             return;
         }
+        beat.heard.store(true, Ordering::Relaxed);
         let mut b = sink.lock().unwrap();
         let start = b.samples.len();
         b.samples.extend(mono);
@@ -177,13 +216,12 @@ pub fn open(device_name: &str, channel: u16) -> Result<Mic, OpenError> {
             LEVEL.store(rms.to_bits(), Ordering::Relaxed);
         }
     };
-    let failed = Arc::new(AtomicBool::new(false));
-    let dead = failed.clone();
+    let doubt = pulse.clone();
     let err = move |e: cpal::Error| {
         // An overrun loses a few samples and the stream goes on, as it does
         // without real-time priority. Anything else is logged once.
         let ends = !matches!(e.kind(), cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied);
-        if ends && !dead.swap(true, Ordering::Relaxed) {
+        if ends && !doubt.error.swap(true, Ordering::Relaxed) {
             crate::log!("audio stream error: {e}");
         }
     };
@@ -212,7 +250,7 @@ pub fn open(device_name: &str, channel: u16) -> Result<Mic, OpenError> {
     let stream = build(config.config())?;
     stream.play().map_err(OpenError::from)?;
     let name = name_of(&device).unwrap_or_default();
-    Ok(Mic { _stream: stream, buf, armed, failed, rate, device: device_name.to_string(), channel, name, headset: Mutex::new(None) })
+    Ok(Mic { _stream: stream, buf, armed, pulse, rate, device: device_name.to_string(), channel, name, headset: Mutex::new(None) })
 }
 
 fn mix<T: Copy>(frame: &[T], only: Option<usize>, f: impl Fn(T) -> f32) -> f32 {
@@ -223,12 +261,27 @@ fn mix<T: Copy>(frame: &[T], only: Option<usize>, f: impl Fn(T) -> f32) -> f32 {
 }
 
 impl Mic {
+    /// No more sound comes from it. An error alone does not say so: Windows
+    /// reports one when another microphone becomes the default, and this one
+    /// goes on.
     pub fn failed(&self) -> bool {
-        self.failed.load(Ordering::Relaxed)
+        self.pulse.failed(self.pulse.now())
+    }
+
+    /// Whether the next take should open the microphone anew.
+    pub fn stale(&self) -> bool {
+        self.pulse.error.load(Ordering::Relaxed) || self.failed() || (self.device.is_empty() && default_input().is_some_and(|n| n != self.name))
+    }
+
+    /// Whether sound has come in since `arm`. A Bluetooth microphone can take
+    /// a second or two.
+    pub fn hears(&self) -> bool {
+        self.pulse.heard.load(Ordering::Relaxed)
     }
 
     pub fn arm(&self) {
         self.buf.lock().unwrap().clear();
+        self.pulse.heard.store(false, Ordering::Relaxed);
         self.armed.store(true, Ordering::Relaxed);
     }
 
@@ -373,6 +426,17 @@ fn resample_span(x: &[f32], start: usize, from: usize, to: usize, g0: usize, g1:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_error_ends_a_stream_only_when_the_sound_stops() {
+        let p = Pulse::default();
+        p.last.store(1000, Ordering::Relaxed);
+        assert!(!p.failed(1100) && !p.failed(5900));
+        assert!(p.failed(6100), "stalled without a word");
+        p.error.store(true, Ordering::Relaxed);
+        assert!(!p.failed(1500), "the sound goes on");
+        assert!(p.failed(1800));
+    }
 
     #[test]
     fn pieces_match_whole() {

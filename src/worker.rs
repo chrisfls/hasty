@@ -75,15 +75,23 @@ struct Recording {
     n: usize,
     audio: Sender<Audio>,
     cancelled: Arc<AtomicBool>,
-    /// 16 kHz samples handed over so far.
-    pos: usize,
+    /// What was recorded, 16 kHz.
+    pcm: Vec<f32>,
     /// The settings it started with.
     cfg: Config,
+    action: Action,
 }
 
 enum Audio {
     Chunk(Vec<f32>),
-    End,
+    End(Recorded),
+}
+
+/// A take recorded to its end.
+struct Recorded {
+    pcm: Vec<f32>,
+    /// Its entry in the history, when recordings are kept.
+    entry: Option<String>,
 }
 
 /// What the recorder asks of the transcriber.
@@ -167,7 +175,13 @@ impl Bounce {
     }
 
     /// The release that has proven real by `now`.
-    fn due(&mut self, now: Instant) -> Option<KeyEvent> {
+    /// `next` is the event that already waits behind it.
+    fn due(&mut self, now: Instant, next: Option<&Msg>) -> Option<KeyEvent> {
+        if let (Some(Msg::Key(KeyEvent::Down(_, at))), Some(t)) = (next, self.release) {
+            if at.saturating_duration_since(t) < BOUNCE {
+                return None;
+            }
+        }
         self.release.take_if(|t| now.saturating_duration_since(*t) >= BOUNCE).map(KeyEvent::Up)
     }
 
@@ -212,6 +226,8 @@ pub fn run(mut cfg: Config, tx: Sender<Msg>, rx: Receiver<Msg>) {
     let _ = sync_mic(&cfg, &mut mic, false);
     let mut last_take = Instant::now();
     let mut n = 0;
+    // Read ahead: opening the microphone can take longer than a bounce.
+    let mut next: Option<Msg> = None;
     loop {
         if stopping() {
             // The take goes to the history, to be transcribed another time.
@@ -223,7 +239,7 @@ pub fn run(mut cfg: Config, tx: Sender<Msg>, rx: Receiver<Msg>) {
                 if r.cfg.audio.mute_while_recording {
                     mute::restore();
                 }
-                let _ = r.audio.send(Audio::End);
+                end(r);
             }
             drop(work);
             let t = Instant::now();
@@ -236,7 +252,9 @@ pub fn run(mut cfg: Config, tx: Sender<Msg>, rx: Receiver<Msg>) {
         if let Some(w) = bounce.wait(Instant::now()) {
             wait = wait.min(w);
         }
-        let ev = match rx.recv_timeout(wait) {
+        let got = next.take().map_or_else(|| rx.recv_timeout(wait), Ok);
+        next = rx.try_recv().ok();
+        let ev = match got {
             Ok(Msg::Key(ev)) => bounce.filter(ev),
             Ok(Msg::Reload(c)) => {
                 overlay::set_position(c.feedback.overlay_position == "bottom");
@@ -269,7 +287,7 @@ pub fn run(mut cfg: Config, tx: Sender<Msg>, rx: Receiver<Msg>) {
         }
         // An unplugged microphone ends the take; what it heard is transcribed.
         let unplugged = rec.is_some() && mic.as_ref().is_some_and(Mic::failed);
-        let Some(ev) = ev.or_else(|| bounce.due(Instant::now())).or(unplugged.then_some(KeyEvent::Unplugged)) else { continue };
+        let Some(ev) = ev.or_else(|| bounce.due(Instant::now(), next.as_ref())).or(unplugged.then_some(KeyEvent::Unplugged)) else { continue };
         crate::debug!("shortcut event: {ev:?}");
         match step(&cfg, &mut active, ev) {
             Step::Nothing => {}
@@ -303,11 +321,12 @@ pub fn run(mut cfg: Config, tx: Sender<Msg>, rx: Receiver<Msg>) {
                     LIVE.store(false, Ordering::SeqCst);
                     HELD_MODIFIERS.store(false, Ordering::SeqCst);
                     show(&r.cfg, State::Transcribing);
-                    let _ = r.audio.send(Audio::End);
+                    let c = r.cfg.clone();
+                    end(r);
                     let _ = sync_mic(&cfg, &mut mic, false);
-                    stopped(&r.cfg);
+                    stopped(&c);
                     if unplugged {
-                        notice(&r.cfg, "No Microphone Found");
+                        notice(&c, "No Microphone Found");
                     }
                     last_take = Instant::now();
                 }
@@ -321,7 +340,7 @@ pub fn run(mut cfg: Config, tx: Sender<Msg>, rx: Receiver<Msg>) {
                     flags.retain(|f| Arc::strong_count(f) > 1);
                     flags.push(cancelled.clone());
                     let _ = work.send(Work::Take(Job { n, cfg: c.clone().into_owned(), action, audio: from, cancelled: cancelled.clone() }));
-                    rec = Some(Recording { n, audio, cancelled, pos: 0, cfg: c.into_owned() });
+                    rec = Some(Recording { n, audio, cancelled, pcm: Vec::new(), cfg: c.into_owned(), action });
                     active = Some(Active { action, since: at, latched });
                 }
             }
@@ -334,11 +353,18 @@ pub fn run(mut cfg: Config, tx: Sender<Msg>, rx: Receiver<Msg>) {
 
 /// Hands the transcriber what the microphone heard since the last time.
 fn feed(r: &mut Recording, m: &Mic, last: bool) {
-    let (chunk, next) = m.since(r.pos, last);
-    r.pos = next;
+    let (chunk, _) = m.since(r.pcm.len(), last);
     if !chunk.is_empty() {
+        r.pcm.extend_from_slice(&chunk);
         let _ = r.audio.send(Audio::Chunk(chunk));
     }
+}
+
+/// Hands over the whole take. It is in the history first, so that no crash
+/// loses it, nor a quit while it waits for the take before.
+fn end(r: Recording) {
+    let entry = history::begin(&r.cfg.history, &r.pcm, r.action);
+    let _ = r.audio.send(Audio::End(Recorded { pcm: r.pcm, entry }));
 }
 
 /// The settings a take of `action` runs with.
@@ -353,6 +379,14 @@ fn notice(cfg: &Config, title: &str) {
     log!("{title}");
     if cfg.feedback.overlay_position != "none" {
         overlay::notice(title);
+    }
+}
+
+/// A notice with no advice on what to do.
+fn notice_only(cfg: &Config, title: &str) {
+    log!("{title}; no recording is kept (history.keep_recordings)");
+    if cfg.feedback.overlay_position != "none" {
+        overlay::notice_only(title);
     }
 }
 
@@ -383,6 +417,13 @@ fn start(cfg: &Config, mic: &mut Option<Mic>, action: Action) -> bool {
     if cfg.audio.airpods_mode {
         m.hold_headset();
     }
+    // The pill and the cue say "speak now", so they wait for the first sound,
+    // as in Handy.
+    let t = Instant::now();
+    while !m.hears() && !m.failed() && t.elapsed() < MIC_READY {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    crate::debug!("the microphone was ready after {} ms", t.elapsed().as_millis());
     if overlay_on(cfg) {
         overlay::begin();
     }
@@ -401,6 +442,8 @@ fn overlay_on(cfg: &Config) -> bool {
     cfg.feedback.overlay_position != "none" && cfg.feedback.overlay_style != "none"
 }
 
+/// How long to wait for a slow microphone before the cue.
+const MIC_READY: Duration = Duration::from_secs(3);
 const KEEP_OPEN: Duration = Duration::from_secs(30);
 
 /// Opens the mic when needed (recording, or always_on) and closes it otherwise.
@@ -409,7 +452,7 @@ const KEEP_OPEN: Duration = Duration::from_secs(30);
 fn sync_mic(cfg: &Config, mic: &mut Option<Mic>, recording: bool) -> Result<(), audio::OpenError> {
     let want = recording || cfg.audio.always_on || (cfg.audio.keep_open && mic.is_some());
     let device = audio::wanted_device(&cfg.audio);
-    if mic.as_ref().is_some_and(|m| m.failed() || m.device != device || m.channel != cfg.audio.channel) {
+    if mic.as_ref().is_some_and(|m| m.stale() || m.device != device || m.channel != cfg.audio.channel) {
         *mic = None;
     }
     if want && mic.is_none() {
@@ -446,7 +489,7 @@ fn transcriber(mut cfg: Config, work: Receiver<Work>, back: Sender<Msg>) {
             Ok(Work::Take(job)) => {
                 *CURRENT.lock().unwrap() = Some(job.cancelled.clone());
                 let used = engine_for(&mut engines, &cfg, &job.cfg);
-                let mut recorded = false;
+                let mut recorded = None;
                 take(&job, &mut engines[used], &back, &mut recorded);
                 *CURRENT.lock().unwrap() = None;
                 if job.cancelled.load(Ordering::SeqCst) {
@@ -455,7 +498,7 @@ fn transcriber(mut cfg: Config, work: Receiver<Work>, back: Sender<Msg>) {
                 if cfg.unload_after_secs() == Some(0) {
                     engines.clear();
                 }
-                if recorded {
+                if recorded.is_some() {
                     WAITING.fetch_sub(1, Ordering::SeqCst);
                 }
                 drop(job);
@@ -464,14 +507,22 @@ fn transcriber(mut cfg: Config, work: Receiver<Work>, back: Sender<Msg>) {
             }
             Ok(Work::Reload(c)) => {
                 if c.engine != cfg.engine {
+                    crate::remote::trust_gpu();
                     engines.clear();
                 }
                 cfg = *c;
             }
-            Ok(Work::Unload) => engines.clear(),
+            Ok(Work::Unload) => {
+                crate::remote::trust_gpu();
+                engines.clear();
+            }
             Err(RecvTimeoutError::Timeout) => {
                 if let Some(idle) = cfg.unload_after_secs() {
+                    let had = engines.len();
                     engines.retain(|e| e.last_used.elapsed().as_secs() < idle);
+                    if engines.len() < had {
+                        crate::remote::trust_gpu();
+                    }
                 }
             }
             Err(RecvTimeoutError::Disconnected) => return,
@@ -491,24 +542,20 @@ fn engine_for(engines: &mut Vec<Remote>, cfg: &Config, take: &Config) -> usize {
 }
 
 /// Transcribes a take while it is recorded, post-processes it when asked,
-/// and pastes it. Failures show Handy's notices. `recorded` tells whether it
-/// was recorded to its end.
-fn take(job: &Job, engine: &mut Remote, back: &Sender<Msg>, recorded: &mut bool) {
+/// and pastes it. Failures show Handy's notices. `recorded` gets the take
+/// when it was recorded to its end.
+fn take(job: &Job, engine: &mut Remote, back: &Sender<Msg>, recorded: &mut Option<Recorded>) {
     let (cfg, gone) = (&job.cfg, || job.cancelled.load(Ordering::SeqCst));
     let live_text = overlay_on(cfg) && cfg.feedback.overlay_style == "live";
     if let Err(e) = engine.begin(cfg, live_text) {
         log!("{e}");
     }
-    let mut pcm: Vec<f32> = Vec::new();
     let mut refused = false;
     loop {
         match job.audio.recv_timeout(FEED_EVERY) {
-            Ok(Audio::Chunk(c)) => {
-                pcm.extend_from_slice(&c);
-                engine.feed(c);
-            }
-            Ok(Audio::End) => {
-                *recorded = true;
+            Ok(Audio::Chunk(c)) => engine.feed(c),
+            Ok(Audio::End(r)) => {
+                *recorded = Some(r);
                 break;
             }
             // The recording was cancelled.
@@ -535,20 +582,27 @@ fn take(job: &Job, engine: &mut Remote, back: &Sender<Msg>, recorded: &mut bool)
         engine.cancel();
         // The recorder ends the recording, unless it just did.
         while let Ok(a) = job.audio.recv() {
-            *recorded |= matches!(a, Audio::End);
+            if let Audio::End(r) = a {
+                *recorded = Some(r);
+            }
+        }
+        if let Some(e) = recorded.as_ref().and_then(|r| r.entry.as_deref()) {
+            history::delete(e);
         }
         notice(cfg, "This Model Can't Translate");
         return;
     }
-    if gone() || !*recorded {
+    let Some(Recorded { pcm, entry }) = recorded.as_ref() else {
         engine.cancel();
+        return;
+    };
+    if gone() {
+        engine.cancel();
+        entry.iter().for_each(|e| history::delete(e));
         return;
     }
     crate::debug!("take: {:.2}s, {:?}", pcm.len() as f32 / SAMPLE_RATE as f32, job.action);
     show(cfg, if engine.is_loaded() { State::Transcribing } else { State::LoadingModel });
-    // In the history before the engine is trusted with it, so that no crash
-    // loses it.
-    let entry = history::begin(&cfg.history, &pcm, job.action);
     let discard = || entry.iter().for_each(|e| history::delete(e));
     // Left without text, for you to retry.
     let keep = || entry.iter().for_each(|e| history::give_up(&cfg.history, e));
@@ -556,7 +610,7 @@ fn take(job: &Job, engine: &mut Remote, back: &Sender<Msg>, recorded: &mut bool)
         return keep();
     }
     let refused = Cell::new(false);
-    let result = engine.finish(cfg, &pcm, &|| gone() || refused.get(), &mut |e| {
+    let result = engine.finish(cfg, pcm, &|| gone() || refused.get(), &mut |e| {
         if let Event::Loaded(i) = e {
             refused.set(job.action == Action::Translate && !i.translate);
             show(cfg, State::Transcribing);
@@ -578,7 +632,8 @@ fn take(job: &Job, engine: &mut Remote, back: &Sender<Msg>, recorded: &mut bool)
         Err(Error::Run(e)) => {
             log!("transcription failed: {e}");
             keep();
-            return notice(cfg, "Transcription Failed");
+            // The advice is to try again from the history.
+            return if entry.is_some() { notice(cfg, "Transcription Failed") } else { notice_only(cfg, "Transcription Failed") };
         }
     };
     if gone() {
@@ -595,7 +650,7 @@ fn take(job: &Job, engine: &mut Remote, back: &Sender<Msg>, recorded: &mut bool)
     let mut unprocessed = false;
     if job.action == Action::PostProcess && cfg.post_process.enabled {
         // Kept already, should this take long or hasty quit meanwhile.
-        if let Some(e) = &entry {
+        if let Some(e) = entry {
             history::set_text(e, &raw, None);
         }
         show(cfg, State::PostProcessing);
@@ -644,13 +699,19 @@ mod tests {
         assert!(b.filter(down(0)).is_some());
         assert!(b.filter(KeyEvent::Up(at(t, 5))).is_none());
         assert!(b.filter(down(8)).is_none(), "the switch bounced on the way down");
-        assert!(b.due(at(t, 500)).is_none(), "still held");
+        assert!(b.due(at(t, 500), None).is_none(), "still held");
         assert!(b.filter(KeyEvent::Up(at(t, 900))).is_none());
         assert!(b.filter(down(910)).is_none(), "and on the way up");
         assert!(b.filter(KeyEvent::Up(at(t, 915))).is_none());
-        assert!(b.due(at(t, 930)).is_none());
-        assert!(matches!(b.due(at(t, 945)), Some(KeyEvent::Up(u)) if u == at(t, 915)));
+        assert!(b.due(at(t, 930), None).is_none());
+        assert!(matches!(b.due(at(t, 945), None), Some(KeyEvent::Up(u)) if u == at(t, 915)));
         assert!(b.filter(down(1100)).is_some(), "a real press");
+        // The bounce is read late, after a slow microphone opened.
+        assert!(b.filter(KeyEvent::Up(at(t, 1105))).is_none());
+        assert!(b.due(at(t, 1400), Some(&Msg::Key(down(1108)))).is_none(), "the bounce is next");
+        assert!(b.filter(down(1108)).is_none());
+        assert!(b.filter(KeyEvent::Up(at(t, 1200))).is_none());
+        assert!(b.due(at(t, 1400), Some(&Msg::Key(down(1300)))).is_some(), "a real release before a real press");
     }
 
     #[test]

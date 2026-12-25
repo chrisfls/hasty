@@ -187,8 +187,8 @@ impl App {
     /// Adds files to the transcription queue; unsupported ones are refused.
     pub(super) fn enqueue(&mut self, paths: Vec<PathBuf>) {
         for p in paths {
-            let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-            if !p.is_file() || !decode::EXTENSIONS.contains(&ext.as_str()) {
+            // Whatever it is called: reading it tells what it is.
+            if !p.is_file() {
                 self.error = trf("Couldn't read audio from {{name}}.", &[("name", &file_name(&p))]);
                 continue;
             }
@@ -270,6 +270,7 @@ impl App {
         self.hist.alive = crate::ipc::running();
         self.history = history::entries();
         self.starred = history::starred();
+        self.new_text = true;
     }
 
     pub(super) fn page_history(&mut self, ui: &mut egui::Ui) {
@@ -503,9 +504,9 @@ impl App {
             if long && !open {
                 let n: usize = galley.rows[..FOLD_ROWS].iter().map(|r| r.char_count_including_newline().0).sum();
                 let cut: String = text.chars().take(n.saturating_sub(2)).collect();
-                ui::wrapped(ui, format!("{}…", cut.trim_end()), true);
+                ui::wrapped(ui, crate::i18n::visual(&format!("{}…", cut.trim_end())), true);
             } else {
-                ui::wrapped(ui, text, true);
+                ui::wrapped(ui, crate::i18n::visual(text), true);
             }
             let links = long || e.raw.is_some();
             if links {

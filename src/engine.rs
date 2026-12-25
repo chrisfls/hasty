@@ -29,6 +29,21 @@ pub fn cancel_token() -> &'static CancelToken {
     TOKEN.get_or_init(CancelToken::new)
 }
 
+/// Set when the backend failed, as when a graphics driver resets: it may fail
+/// every later run in this process too.
+static LOST: AtomicBool = AtomicBool::new(false);
+
+pub fn lost() -> bool {
+    LOST.load(Ordering::Relaxed)
+}
+
+pub fn run_error(e: transcribe_cpp::Error) -> String {
+    if e.kind() == transcribe_cpp::ErrorKind::Backend {
+        LOST.store(true, Ordering::Relaxed);
+    }
+    e.to_string()
+}
+
 static INIT: Once = Once::new();
 static CPU_ONLY: AtomicBool = AtomicBool::new(false);
 
@@ -263,13 +278,18 @@ impl Engine {
         take.samples += pcm.len();
         // Trim silence; skip the model entirely on no speech.
         let regions = if cfg.transcription.vad { self.speech_regions(cfg, pcm) } else { None };
-        let pieces: Vec<Vec<f32>> = match &regions {
-            Some(r) if r.is_empty() => return Ok(()),
-            Some(r) => group(pcm, r),
-            None => vec![pcm.to_vec()],
-        };
+        if regions.as_ref().is_some_and(Vec::is_empty) {
+            return Ok(());
+        }
         self.load(cfg)?;
         let info = self.info.clone().unwrap_or_default();
+        let max = if chunks(cfg, &info) { MAX_CHUNK_SECS * SAMPLE_RATE } else { usize::MAX };
+        // Only a long-form model takes speech of any length in one run.
+        let most = if info.long_form { max } else { MAX_CHUNK_SECS * SAMPLE_RATE };
+        let pieces: Vec<Vec<f32>> = match &regions {
+            Some(r) => group(pcm, r, most),
+            None => vec![pcm.to_vec()],
+        };
         if take.decision.is_none() {
             take.decision = Some(self.decide(cfg, pcm, &pieces, regions.is_none()));
         }
@@ -278,11 +298,9 @@ impl Engine {
         let (task, target_language) = translation(cfg.transcription.translate_to_english, info.translate, language.as_deref());
         take.target = target_language.clone();
         let opts = RunOptions { task, language, target_language, vocabulary: vocabulary(cfg, &info), ..Default::default() };
-        let whole = !chunks(cfg, &info);
         for piece in pieces {
-            let parts = if whole { vec![&piece[..]] } else { split_at_pauses(&piece, MAX_CHUNK_SECS * SAMPLE_RATE) };
-            for p in parts {
-                let r = session.run(p, &opts).map_err(|e| e.to_string())?;
+            for p in split_at_pauses(&piece, max) {
+                let r = session.run(p, &opts).map_err(run_error)?;
                 if take.detected.is_none() {
                     take.detected = r.language.clone();
                 }
@@ -305,7 +323,7 @@ impl Engine {
         }
         let window = cfg.transcription.language_detection_window_secs.clamp(2, 30) as usize * SAMPLE_RATE;
         // The detector hears speech only, even when the model gets it all.
-        let speech = if untrimmed { self.speech_regions(cfg, pcm).map(|r| group(pcm, &r)) } else { None };
+        let speech = if untrimmed { self.speech_regions(cfg, pcm).map(|r| group(pcm, &r, window)) } else { None };
         let head: Vec<f32> = speech.as_deref().unwrap_or(pieces).iter().flatten().take(window).copied().collect();
         let speech = detector_path().is_some().then_some(&head[..]);
         plan.decide(speech, |s, a| self.identify(s, a))
@@ -397,7 +415,10 @@ pub fn finish_text(cfg: &Config, text: &str, language: Option<&str>, info: &Info
         [one] => Some(one.as_str()),
         _ => None,
     };
-    let language = language.or(only);
+    // Neither the settings nor the model may say. Then the text does, when it
+    // is clear.
+    let guess = if language.or(only).is_none() { crate::langdetect::written_in(text, &info.languages) } else { None };
+    let language = language.or(only).or(guess);
     let script = cfg.transcription.chinese_script.as_str();
     let text = match script {
         "" | "as_transcribed" => text.to_string(),
@@ -457,10 +478,9 @@ fn split_at_pauses(pcm: &[f32], max: usize) -> Vec<&[f32]> {
     out
 }
 
-/// Joins speech regions into pieces of at most MAX_CHUNK_SECS, cutting only
+/// Joins speech regions into pieces of at most `max` samples, cutting only
 /// at silences, so chunked models never split a word.
-fn group(pcm: &[f32], regions: &[(usize, usize)]) -> Vec<Vec<f32>> {
-    let max = MAX_CHUNK_SECS * SAMPLE_RATE;
+fn group(pcm: &[f32], regions: &[(usize, usize)], max: usize) -> Vec<Vec<f32>> {
     let mut out: Vec<Vec<f32>> = vec![Vec::new()];
     for &(s, e) in regions {
         let cur = out.last_mut().unwrap();

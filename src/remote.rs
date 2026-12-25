@@ -13,6 +13,7 @@ use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -25,6 +26,8 @@ use crate::log;
 
 /// A garbage length must not become a huge allocation. An hour is 230 MB.
 const MAX_SECTION: usize = 1 << 30;
+/// Samples in one message, at most; longer audio goes in several.
+const MAX_FEED: usize = 1 << 24;
 /// Loads get long: a slow disk is slow, not hung.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(180);
 /// How long a cancelled engine has to stop before it is killed.
@@ -51,6 +54,8 @@ pub enum Event {
     Decoded(usize),
     Done(Output),
     Failed(String),
+    /// The take failed because the engine's backend did.
+    Lost(String),
 }
 
 fn write_frame<T: Serialize>(w: &mut impl Write, msg: &T, pcm: &[f32]) -> io::Result<()> {
@@ -97,7 +102,6 @@ pub fn serve(cpu: bool) -> i32 {
             return 2;
         }
     };
-    crate::util::ignore_signals();
     if cpu {
         engine::use_cpu_only();
     }
@@ -134,7 +138,7 @@ pub fn serve(cpu: bool) -> i32 {
         engine::cancel_token().reset();
         crate::util::set_log_level(&cfg.app.log_level);
         let r = serve_take(&mut engine, &cfg, live_text, &rx, &mut |e| send(e, &mut out));
-        send(r.map_or_else(Event::Failed, Event::Done), &mut out);
+        send(r.map_or_else(|e| if engine::lost() { Event::Lost(e) } else { Event::Failed(e) }, Event::Done), &mut out);
         crate::util::trim_freed_memory();
     }
     0
@@ -158,7 +162,7 @@ fn input(rx: &Receiver<(Req, Vec<f32>)>) -> Input {
 const CANCELLED: &str = "cancelled";
 
 fn serve_take(engine: &mut Engine, cfg: &Config, live_text: bool, rx: &Receiver<(Req, Vec<f32>)>, send: &mut dyn FnMut(Event)) -> Result<Output, String> {
-    fault("load");
+    fault("load")?;
     let loaded = engine.load(cfg);
     let info = engine.info().cloned().unwrap_or_default();
     if loaded.is_ok() {
@@ -179,6 +183,7 @@ fn serve_take(engine: &mut Engine, cfg: &Config, live_text: bool, rx: &Receiver<
                         Ok(_) if live_text => send(Event::Text(stream.text().display())),
                         Ok(_) => {}
                         Err(e) => {
+                            let e = engine::run_error(e);
                             log!("live transcription stopped: {e}");
                             ok = false;
                         }
@@ -188,7 +193,7 @@ fn serve_take(engine: &mut Engine, cfg: &Config, live_text: bool, rx: &Receiver<
                 send(Event::Decoded(pcm.len()));
             }
             if ok {
-                if let Err(e) = stream.finalize() {
+                if let Err(e) = stream.finalize().map_err(engine::run_error) {
                     log!("live transcription failed at the end: {e}");
                     ok = false;
                 }
@@ -235,22 +240,24 @@ fn serve_take(engine: &mut Engine, cfg: &Config, live_text: bool, rx: &Receiver<
     }
     // A second try, when the first load failed: the take is safe meanwhile.
     loaded.or_else(|_| engine.load(cfg))?;
-    fault("run");
+    fault("run")?;
     engine.decode(cfg, &mut take, &pcm)?;
     Ok(engine.finish(cfg, take))
 }
 
-/// Tests set HASTY_ENGINE_FAULT to "<where>:crash" or "<where>:hang" to break
-/// an engine that may use the GPU.
-fn fault(at: &str) {
+/// Tests set HASTY_ENGINE_FAULT to "<where>:crash", ":hang" or ":lost" to
+/// break an engine that may use the GPU.
+fn fault(at: &str) -> Result<(), String> {
     if std::env::args().any(|a| a == "--cpu") {
-        return;
+        return Ok(());
     }
     match std::env::var("HASTY_ENGINE_FAULT").ok().as_deref().and_then(|f| f.split_once(':')) {
         Some((w, "crash")) if w == at => std::process::abort(),
         Some((w, "hang")) if w == at => std::thread::sleep(Duration::from_secs(3600)),
+        Some((w, "lost")) if w == at => return Err(engine::run_error(transcribe_cpp::Error::Backend("injected".into()))),
         _ => {}
     }
+    Ok(())
 }
 
 // ---- hasty's side ----------------------------------------------------------
@@ -344,6 +351,46 @@ impl std::fmt::Display for Error {
     }
 }
 
+/// How an engine was lost.
+struct Lost {
+    why: String,
+    /// It answered with an error, rather than crash or hang.
+    error: bool,
+}
+
+/// The GPU crashed, hung or kept failing, so every engine stays on the CPU
+/// until the model unloads or the engine settings change.
+static GPU_FAILED: AtomicBool = AtomicBool::new(false);
+
+pub fn trust_gpu() {
+    GPU_FAILED.store(false, Ordering::Relaxed);
+}
+
+/// The fresh engines one take may have.
+#[derive(Default)]
+struct Tries {
+    /// The GPU had its second chance.
+    gpu: bool,
+    /// The CPU had its go, or its second one.
+    cpu: bool,
+    off_gpu: bool,
+}
+
+impl Tries {
+    /// Whether to go on after a loss. An error on the GPU is often one driver
+    /// reset, which a fresh process does not see, so the GPU gets another
+    /// chance; a crash or a hang goes to the CPU at once.
+    fn again(&mut self, on_gpu: bool, error: bool) -> bool {
+        self.off_gpu = false;
+        if on_gpu && error && !self.gpu {
+            self.gpu = true;
+            return true;
+        }
+        self.off_gpu = on_gpu;
+        !std::mem::replace(&mut self.cpu, true)
+    }
+}
+
 /// How long the engine may stay silent over `samples` of audio before it
 /// counts as hung. A hang on the GPU is recovered from, so it should be
 /// caught soon; a slow CPU must not be mistaken for a hung one.
@@ -359,14 +406,12 @@ pub struct Remote {
     model: PathBuf,
     proc: Option<Proc>,
     info: Option<Info>,
-    /// The GPU crashed or hung here, so stay on the CPU.
-    gpu_failed: bool,
     pub last_used: Instant,
 }
 
 impl Remote {
     pub fn new(model: PathBuf) -> Self {
-        Remote { model, proc: None, info: None, gpu_failed: false, last_used: Instant::now() }
+        Remote { model, proc: None, info: None, last_used: Instant::now() }
     }
 
     pub fn model(&self) -> &std::path::Path {
@@ -388,7 +433,7 @@ impl Remote {
     /// Starts a take, and the engine if need be. It loads while you speak.
     pub fn begin(&mut self, cfg: &Config, live_text: bool) -> Result<(), String> {
         self.last_used = Instant::now();
-        let cpu = self.gpu_failed || cfg.engine.accelerator == "cpu";
+        let cpu = GPU_FAILED.load(Ordering::Relaxed) || cfg.engine.accelerator == "cpu";
         if self.proc.as_ref().is_some_and(|p| p.cpu != cpu) {
             self.unload();
         }
@@ -407,9 +452,11 @@ impl Remote {
     }
 
     pub fn feed(&mut self, pcm: Vec<f32>) {
-        if let Some(p) = &self.proc {
-            p.send(Req::Feed, pcm);
+        let Some(p) = &self.proc else { return };
+        if pcm.len() <= MAX_FEED {
+            return p.send(Req::Feed, pcm);
         }
+        pcm.chunks(MAX_FEED).for_each(|part| p.send(Req::Feed, part.to_vec()));
     }
 
     /// What the engine reported since the last call, without waiting.
@@ -426,33 +473,32 @@ impl Remote {
     }
 
     /// Ends the take, whose whole audio is `pcm`, and waits for its
-    /// transcript. An engine that crashes or hangs is replaced once, on the
-    /// CPU when it was on the GPU.
+    /// transcript. An engine that is lost is replaced, on the CPU when the GPU
+    /// is to blame.
     pub fn finish(&mut self, cfg: &Config, pcm: &[f32], cancelled: &dyn Fn() -> bool, on: &mut dyn FnMut(&Event)) -> Result<Output, Error> {
         if let Some(p) = &self.proc {
             p.send(Req::End, Vec::new());
         }
-        let mut again = false;
+        let mut tries = Tries::default();
         loop {
             let lost = match self.wait(pcm.len(), cancelled, on) {
                 Ok(r) => return r,
                 Err(lost) => lost,
             };
-            let on_cpu = self.proc.as_ref().is_some_and(|p| p.cpu) || self.info.as_ref().is_some_and(|i| !i.on_gpu());
+            let on_gpu = self.proc.as_ref().is_some_and(|p| !p.cpu) && self.info.as_ref().is_none_or(|i| i.on_gpu());
             let loading = self.info.is_none();
-            log!("speech engine error: {lost}");
+            log!("speech engine error: {}", lost.why);
             if let Some(p) = &self.proc {
                 p.words.lock().unwrap().iter().filter(|l| !l.is_empty()).for_each(|l| log!("  {l}"));
             }
             self.proc = None;
             self.info = None;
-            if again {
-                return Err(if loading { Error::Load(lost) } else { Error::Run(lost) });
+            if !tries.again(on_gpu, lost.error) {
+                return Err(if loading { Error::Load(lost.why) } else { Error::Run(lost.why) });
             }
-            again = true;
-            if !on_cpu {
-                log!("the GPU is out of use until hasty restarts or the engine settings change");
-                self.gpu_failed = true;
+            if tries.off_gpu {
+                log!("the GPU is out of use until the model unloads or the engine settings change");
+                GPU_FAILED.store(true, Ordering::Relaxed);
             }
             self.begin(cfg, false).map_err(Error::Load)?;
             self.feed(pcm.to_vec());
@@ -461,19 +507,21 @@ impl Remote {
     }
 
     /// Err when the engine died or hung.
-    fn wait(&mut self, samples: usize, cancelled: &dyn Fn() -> bool, on: &mut dyn FnMut(&Event)) -> Result<Result<Output, Error>, String> {
+    fn wait(&mut self, samples: usize, cancelled: &dyn Fn() -> bool, on: &mut dyn FnMut(&Event)) -> Result<Result<Output, Error>, Lost> {
+        let gone = |why: String| Lost { why, error: false };
         let mut since = Instant::now();
         let mut stopping: Option<Instant> = None;
         loop {
-            let Some(p) = &self.proc else { return Err("the speech engine did not start".into()) };
+            let Some(p) = &self.proc else { return Err(gone("the speech engine did not start".into())) };
             match p.rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(e) => {
                     self.note(&e);
                     self.last_used = Instant::now();
                     since = Instant::now();
                     match e {
-                        Event::Done(_) | Event::Failed(_) if stopping.is_some() => return Ok(Err(Error::Cancelled)),
+                        Event::Done(_) | Event::Failed(_) | Event::Lost(_) if stopping.is_some() => return Ok(Err(Error::Cancelled)),
                         Event::Done(o) => return Ok(Ok(o)),
+                        Event::Lost(why) => return Err(Lost { why, error: true }),
                         Event::Failed(e) if self.info.is_none() => return Ok(Err(Error::Load(e))),
                         Event::Failed(e) => return Ok(Err(Error::Run(e))),
                         e => on(&e),
@@ -485,7 +533,7 @@ impl Remote {
                         return Ok(Err(Error::Cancelled));
                     }
                     let status = self.proc.as_mut().and_then(|p| p.child.wait().ok());
-                    return Err(format!("it crashed ({})", status.map(|s| s.to_string()).unwrap_or_default()));
+                    return Err(gone(format!("it crashed ({})", status.map(|s| s.to_string()).unwrap_or_default())));
                 }
                 Err(RecvTimeoutError::Timeout) => {}
             }
@@ -503,7 +551,7 @@ impl Remote {
                 None => LOAD_TIMEOUT,
             };
             if since.elapsed() > limit {
-                return Err(format!("it did not answer for {} s", limit.as_secs()));
+                return Err(gone(format!("it did not answer for {} s", limit.as_secs())));
             }
         }
     }
@@ -532,6 +580,20 @@ mod tests {
         assert!(matches!(read_frame::<Event>(&mut r).unwrap().0, Event::Text(t) if t == "olá"));
         assert!(read_frame::<Event>(&mut r).is_err(), "nothing left");
         assert!(read_frame::<Req>(&mut &buf[..buf.len() / 3]).is_err(), "cut short");
+    }
+
+    #[test]
+    fn the_gpu_gets_a_second_chance_after_an_error() {
+        let mut t = Tries::default();
+        assert!(t.again(true, true) && !t.off_gpu);
+        assert!(t.again(true, true) && t.off_gpu, "then the CPU");
+        assert!(!t.again(false, true), "which gets one try");
+        let mut t = Tries::default();
+        assert!(t.again(true, false) && t.off_gpu, "a crash goes to the CPU at once");
+        assert!(!t.again(false, false));
+        let mut t = Tries::default();
+        assert!(t.again(false, true) && !t.off_gpu, "a computer without a GPU tries twice");
+        assert!(!t.again(false, true));
     }
 
     #[test]

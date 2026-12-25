@@ -90,10 +90,36 @@ function Stop-Hasty([string]$InstallDir) {
     Write-Step 'Stopping the running hasty'
     # Ask it to quit cleanly first, so it saves its state.
     & (Join-Path $InstallDir 'hasty.exe') quit 2>$null | Out-Null
-    Start-Sleep -Milliseconds 800
-    Get-HastyIn $InstallDir | Stop-Process -Force
+    # It first finishes the text of what was just said.
+    # The settings panel, or the hasty that runs this update, stays until it is
+    # stopped below, so ask for the one in the tray.
+    Start-Sleep -Milliseconds 500
+    for ($i = 0; $i -lt 40 -and "$(& (Join-Path $InstallDir 'hasty.exe') status 2>$null)" -match ' is running'; $i++) { Start-Sleep -Milliseconds 250 }
+    Get-HastyIn $InstallDir | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 300
     return $true
+}
+
+# Copies the new files over the old ones. When one cannot be written, such as
+# while a virus scanner reads it, it tries again, and at last puts the old
+# files back.
+function Copy-Files([string]$From, [string]$To, [string]$Backup) {
+    New-Item -ItemType Directory -Path $To -Force | Out-Null
+    New-Item -ItemType Directory -Path $Backup | Out-Null
+    foreach ($new in Get-ChildItem -LiteralPath $From) {
+        $old = Join-Path $To $new.Name
+        if (Test-Path -LiteralPath $old) { Copy-Item -LiteralPath $old -Destination $Backup -Recurse -Force }
+    }
+    for ($try = 1; ; $try++) {
+        try {
+            Copy-Item -Path (Join-Path $From '*') -Destination $To -Recurse -Force
+            return
+        } catch {
+            if ($try -lt 5) { Start-Sleep -Seconds 1; continue }
+            Copy-Item -Path (Join-Path $Backup '*') -Destination $To -Recurse -Force -ErrorAction SilentlyContinue
+            throw
+        }
+    }
 }
 
 function Add-UserPath([string]$Folder) {
@@ -158,9 +184,13 @@ function Install-Hasty {
         $wasRunning = Stop-Hasty $installDir
 
         Write-Step "Copying to $installDir"
-        New-Item -ItemType Directory -Path $installDir -Force | Out-Null
-        Copy-Item -Path (Join-Path $source '*') -Destination $installDir -Recurse -Force
         $exe = Join-Path $installDir 'hasty.exe'
+        try {
+            Copy-Files $source $installDir (Join-Path $tmp 'old')
+        } catch {
+            if ($wasRunning -and -not $NoStart) { Start-Process -FilePath $exe }
+            throw
+        }
 
         if (-not $NoPath) {
             Write-Step 'Adding hasty to PATH'

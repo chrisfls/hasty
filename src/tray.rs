@@ -164,7 +164,7 @@ impl App {
     pub fn handle(&mut self, m: Main) -> bool {
         match m {
             Main::ConfigChanged => {
-                if let Ok(c) = Config::load() {
+                if let Ok(c) = Config::load().map(Config::with_a_model) {
                     if c.app.language != self.cfg.app.language {
                         i18n::init(&c.app.language);
                     }
@@ -182,7 +182,7 @@ impl App {
                     return false;
                 }
                 if on_menu(&id, &self.tx) {
-                    self.cfg = Config::load().unwrap_or_else(|_| self.cfg.clone());
+                    self.cfg = Config::load().map(Config::with_a_model).unwrap_or_else(|_| self.cfg.clone());
                 }
             }
             Main::Suspend(on) => {
@@ -242,7 +242,8 @@ pub fn run(cfg: Config, launch: Launch) {
         // The welcome sets onboarded when you finish it; until then it
         // comes back at each start, as Handy's does.
         util::launch_settings_page("welcome");
-    } else if !(launch.start_hidden || (cfg.app.start_hidden && app.want_tray())) {
+    } else if !(launch.start_hidden || (cfg.app.start_hidden && app.want_tray())) || !(util::microphone_allowed() && util::accessibility_allowed()) {
+        // Also when the system withdrew a permission, as Handy does.
         util::launch_settings();
     }
     if update::just_updated() && cfg.app.show_whats_new {
@@ -300,7 +301,7 @@ fn on_menu(id: &str, tx: &Sender<Msg>) -> bool {
         f(&mut c);
         match c.save_over(&old) {
             Ok(()) => {
-                let _ = tx.send(Msg::Reload(c));
+                let _ = tx.send(Msg::Reload(c.with_a_model()));
                 true
             }
             Err(e) => {
@@ -430,7 +431,7 @@ fn watch_config(tx: Sender<Msg>) {
                 continue;
             }
             last = now;
-            match Config::load() {
+            match Config::load().map(Config::with_a_model) {
                 Ok(c) => {
                     util::set_log_level(&c.app.log_level);
                     hotkey::set_bindings(&c);

@@ -69,7 +69,7 @@ pub fn column<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egu
     ui.scope_builder(egui::UiBuilder::new().layout(Layout::top_down(start())), add)
 }
 
-/// Wrapped text. A right-to-left string is already in display order (see
+/// Wrapped text. A right-to-left string already has its words in display order (see
 /// `i18n::visual`), so egui breaks it from its logical end; the rows of each
 /// paragraph are put back in reading order and aligned to the right.
 pub fn wrapped(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, selectable: bool) -> egui::Response {
@@ -652,17 +652,22 @@ pub fn chip(ui: &mut egui::Ui, text: impl Txt, color: Color32) -> egui::Response
     resp
 }
 
-/// A removable chip: returns true when its × was clicked.
+/// A removable chip: returns true when its × was clicked. Without `tip` it
+/// has none and stays.
 pub fn removable_chip(ui: &mut egui::Ui, text: &str, tip: String) -> bool {
     let pl = p(ui);
     let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(13.0), pl.text);
-    let (rect, label) = ui.allocate_exact_size(vec2(galley.size().x + 40.0, 28.0), Sense::hover());
+    let end = if tip.is_empty() { 20.0 } else { 40.0 };
+    let (rect, label) = ui.allocate_exact_size(vec2(galley.size().x + end, 28.0), Sense::hover());
     label.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
     let fill = ui.visuals().widgets.inactive.bg_fill;
     ui.painter().rect(rect, 8.0, fill, Stroke::new(1.0, pl.stroke), egui::StrokeKind::Inside);
     let side = vec2(24.0, 24.0);
     let (x, at) = if rtl() { (rect.right() - 10.0 - galley.size().x, rect.left() + 15.0) } else { (rect.left() + 10.0, rect.right() - 15.0) };
     ui.painter().galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, pl.text);
+    if tip.is_empty() {
+        return false;
+    }
     let close = egui::Rect::from_center_size(egui::pos2(at, rect.center().y), side);
     let resp = ui.interact(close, label.id.with("x"), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &tip));
@@ -683,16 +688,32 @@ pub fn path_label(ui: &mut egui::Ui, path: &std::path::Path) -> egui::Response {
     ui.add(egui::Label::new(RichText::new(shown).font(font).color(weak(ui))).selectable(false)).on_hover_text(full)
 }
 
-/// "ctrl+shift+space" → "Ctrl + Shift + Space".
+/// "ctrl+shift_left+space" → "Ctrl + Left Shift + Space", as on the keys of
+/// this system.
 pub fn pretty_keys(s: &str) -> String {
-    s.replace('_', " ") // "alt_right"
-        .split('+')
-        .map(|k| {
+    let name = |k: &str| match k {
+        "alt" if cfg!(target_os = "macos") => "Option".to_string(), // no-tr
+        "win" | "super" | "meta" | "cmd" | "command" if cfg!(target_os = "macos") => "Command".into(), // no-tr
+        "win" | "meta" if cfg!(target_os = "linux") => "Super".into(), // no-tr
+        "fn" => "fn".into(), // no-tr
+        _ => {
             let mut c = k.chars();
-            c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
-        })
-        .collect::<Vec<_>>()
-        .join(" + ")
+            c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+        }
+    };
+    let side = |k: &str| match k.rsplit_once('_') {
+        Some((k, "left")) => format!("Left {}", name(k)), // no-tr
+        Some((k, "right")) => format!("Right {}", name(k)), // no-tr
+        _ => name(&k.replace('_', " ")),
+    };
+    s.split('+').map(side).collect::<Vec<_>>().join(" + ")
+}
+
+/// The modifiers held down, as `pretty_keys` writes them.
+pub fn held_keys(m: egui::Modifiers, win: bool) -> String {
+    let mods = [(m.ctrl, "ctrl"), (m.alt, "alt"), (m.shift, "shift"), (m.mac_cmd || win, "win")];
+    let held: Vec<&str> = mods.into_iter().filter(|(on, _)| *on).map(|(_, n)| n).collect();
+    pretty_keys(&held.join("+"))
 }
 
 /// "ctrl+shift+space" from an egui key event.
@@ -727,7 +748,7 @@ fn combo_name(key: egui::Key, m: egui::Modifiers, win: bool) -> String {
 }
 
 pub fn short_model(m: &str) -> String {
-    m.rsplit(['/', '\\']).next().unwrap_or(m).trim_end_matches(".gguf").to_string()
+    m.rsplit(['/', '\\']).next().unwrap_or(m).trim_end_matches(".gguf").trim_end_matches(".bin").to_string()
 }
 
 #[cfg(test)]
