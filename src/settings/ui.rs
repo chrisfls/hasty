@@ -13,6 +13,7 @@ use crate::i18n;
 // white text sits on the two fills, so all of it stays readable.
 pub const ACCENT: Color32 = Color32::from_rgb(0xe0, 0x62, 0x9e);
 pub const DANGER: Color32 = Color32::from_rgb(229, 72, 77);
+pub const WARNING: Color32 = Color32::from_rgb(214, 160, 30);
 pub const GOOD: Color32 = Color32::from_rgb(76, 175, 80);
 pub const FILL: Color32 = Color32::from_rgb(0xc2, 0x42, 0x7f);
 pub const DANGER_FILL: Color32 = Color32::from_rgb(0xc6, 0x2a, 0x2f);
@@ -777,7 +778,7 @@ mod tests {
     fn coloured_text_is_readable() {
         for dark in [false, true] {
             let pl = pal(dark);
-            for c in [ACCENT, DANGER, GOOD, Color32::from_rgb(214, 160, 30), Color32::from_rgb(90, 140, 230)] {
+            for c in [ACCENT, DANGER, GOOD, WARNING, Color32::from_rgb(90, 140, 230)] {
                 let ink = ink_in(dark, c);
                 assert!(contrast(ink, pl.card) >= 4.5 && contrast(ink, pl.card.lerp_to_gamma(c, 0.18)) >= 4.4, "{c:?} dark {dark}");
             }

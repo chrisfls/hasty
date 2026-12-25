@@ -18,6 +18,7 @@ fn kind_icon(kind: &str) -> Icon {
     match kind {
         "command" => icons::TERMINAL,
         "anthropic" => icons::ASTERISK,
+        "apple" => icons::SPARKLES,
         _ => icons::CLOUD,
     }
 }
@@ -26,11 +27,18 @@ fn kind_icon(kind: &str) -> Icon {
 fn tile_detail(p: &Provider) -> String {
     if p.kind == "command" {
         p.command.first().map(|c| ui::short_model(c)).unwrap_or_default()
+    } else if p.kind == "apple" {
+        "macOS".into() // no-tr
     } else if !p.model.is_empty() {
         p.model.clone()
     } else {
         p.base_url.trim_start_matches("https://").trim_start_matches("http://").split('/').next().unwrap_or("").to_string()
     }
+}
+
+/// Runs on this computer, with no address or key.
+fn runs_here(p: &Provider) -> bool {
+    matches!(p.kind.as_str(), "command" | "apple")
 }
 
 const PROMPT_COLOR: Color32 = Color32::from_rgb(124, 84, 196);
@@ -53,6 +61,9 @@ fn provider_problem(p: &Provider) -> Option<String> {
             Some(c) if crate::postprocess::resolve(&crate::util::expand_env(c)).is_none() => Some(trf("\"{{program}}\" is not installed or not on PATH", &[("program", c)])),
             _ => None,
         };
+    }
+    if p.kind == "apple" {
+        return crate::apple::problem().map(|s| crate::i18n::visual(&s));
     }
     if p.base_url.trim().is_empty() {
         Some(tr("Add the API's base URL"))
@@ -193,7 +204,7 @@ impl App {
             self.models_rx = None;
             self.show_key = false;
             // As in Handy, one that is set up lists its models by itself.
-            if p.kind != "command" && !p.base_url.trim().is_empty() && (is_local(p) || !p.api_key.trim().is_empty()) {
+            if !runs_here(p) && !p.base_url.trim().is_empty() && (is_local(p) || !p.api_key.trim().is_empty()) {
                 self.fetch_models(i, true);
             }
         }
@@ -224,13 +235,13 @@ impl App {
             ui.add_space(6.0);
             let pp = &self.cfg.post_process;
             // Those a config from an older version, or a deletion, lacks.
-            let missing: Vec<Provider> = Config::default().post_process.providers.into_iter().filter(|d| d.kind != "command" && !pp.providers.iter().any(|p| p.base_url == d.base_url)).collect();
+            let missing: Vec<Provider> = Config::default().post_process.providers.into_iter().filter(|d| d.kind != "command" && !pp.providers.iter().any(|p| p.base_url == d.base_url && (d.kind == "apple") == (p.kind == "apple"))).collect();
             let w = ui.available_width();
             let cols = ((w + 8.0) / (TILE_MIN_W + 8.0)).floor().max(1.0) as usize;
             let tile_w = (w - 8.0 * (cols as f32 - 1.0)) / cols as f32;
             // Programs on this computer first, then APIs (with the add tile).
-            let local: Vec<usize> = (0..pp.providers.len()).filter(|&i| pp.providers[i].kind == "command").collect();
-            let remote: Vec<usize> = (0..pp.providers.len()).filter(|&i| pp.providers[i].kind != "command").collect();
+            let local: Vec<usize> = (0..pp.providers.len()).filter(|&i| runs_here(&pp.providers[i])).collect();
+            let remote: Vec<usize> = (0..pp.providers.len()).filter(|&i| !runs_here(&pp.providers[i])).collect();
             for (title, group, with_add) in [(tr("Programs on this computer"), local, false), (tr("APIs"), remote, true)] {
                 if group.is_empty() && !with_add {
                     continue;
@@ -329,15 +340,19 @@ impl App {
                     p.name = name;
                 }
             }
-            ui::row(ui, "API Format", "Request format expected by your custom endpoint.", |ui| {
-                ui::choice(
-                    ui,
-                    "kind",
-                    &mut p.kind,
-                    &[("command", "Command line"), ("openai", "OpenAI Compatible (Chat Completions)"), ("anthropic", "Anthropic Messages")],
-                );
-            });
-            if p.kind == "command" {
+            if p.kind != "apple" {
+                ui::row(ui, "API Format", "Request format expected by your custom endpoint.", |ui| {
+                    ui::choice(
+                        ui,
+                        "kind",
+                        &mut p.kind,
+                        &[("command", "Command line"), ("openai", "OpenAI Compatible (Chat Completions)"), ("anthropic", "Anthropic Messages")],
+                    );
+                });
+            }
+            if p.kind == "apple" {
+                // Nothing to set up.
+            } else if p.kind == "command" {
                 ui::row_wide(
                     ui,
                     "Command",

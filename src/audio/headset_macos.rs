@@ -14,8 +14,9 @@ use objc2_core_audio::{
     kAudioDevicePropertyStreams, kAudioDevicePropertyTransportType, kAudioDeviceTransportTypeBluetooth,
     kAudioDeviceTransportTypeBluetoothLE, kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain,
     kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput,
-    kAudioObjectSystemObject, AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
-    AudioObjectPropertyAddress, AudioObjectPropertyScope, AudioObjectPropertySelector,
+    kAudioDevicePropertyMute, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectSystemObject,
+    AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID, AudioObjectPropertyAddress,
+    AudioObjectPropertyScope, AudioObjectPropertySelector, AudioObjectSetPropertyData,
 };
 use objc2_core_foundation::{CFRetained, CFString};
 
@@ -64,8 +65,26 @@ pub fn bluetooth_output_name(input_name: &str) -> Option<String> {
         .and_then(name)
 }
 
+/// The device that plays by default.
+pub fn default_output() -> Option<AudioObjectID> {
+    scalar(kAudioObjectSystemObject as AudioObjectID, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal).filter(|&d| d != 0)
+}
+
+/// Whether `device` is muted; None when it has no such switch, as some
+/// HDMI screens and virtual devices.
+pub fn muted(device: AudioObjectID) -> Option<bool> {
+    scalar(device, kAudioDevicePropertyMute, kAudioObjectPropertyScopeOutput).map(|m| m != 0)
+}
+
+pub fn set_muted(device: AudioObjectID, mute: bool) -> bool {
+    let address = address(kAudioDevicePropertyMute, kAudioObjectPropertyScopeOutput);
+    let value = u32::from(mute);
+    // SAFETY: `value` is the u32 this property holds, and outlives the call.
+    unsafe { AudioObjectSetPropertyData(device, NonNull::from(&address), 0, null(), size_of::<u32>() as u32, NonNull::from(&value).cast()) == 0 }
+}
+
 fn is_bluetooth(device: AudioObjectID) -> bool {
-    scalar(device, kAudioDevicePropertyTransportType)
+    scalar(device, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal)
         .is_some_and(|t| t == kAudioDeviceTransportTypeBluetooth || t == kAudioDeviceTransportTypeBluetoothLE)
 }
 
@@ -107,8 +126,8 @@ fn ids(object: AudioObjectID, selector: AudioObjectPropertySelector, scope: Audi
     out
 }
 
-fn scalar(object: AudioObjectID, selector: AudioObjectPropertySelector) -> Option<u32> {
-    let address = address(selector, kAudioObjectPropertyScopeGlobal);
+fn scalar(object: AudioObjectID, selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope) -> Option<u32> {
+    let address = address(selector, scope);
     let mut value = 0u32;
     let mut size = size_of::<u32>() as u32;
     // SAFETY: `value` has room for the `size` bytes CoreAudio may write.
@@ -145,6 +164,19 @@ fn string(device: AudioObjectID, selector: AudioObjectPropertySelector) -> Optio
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "mutes the speakers for a moment"]
+    fn mutes_and_unmutes() {
+        let d = super::default_output().expect("an output device");
+        let was = super::muted(d).expect("a mute switch");
+        let t = std::time::Instant::now();
+        assert!(super::set_muted(d, !was));
+        eprintln!("set in {:?}", t.elapsed());
+        let now = super::muted(d);
+        assert!(super::set_muted(d, was));
+        assert_eq!((now, super::muted(d)), (Some(!was), Some(was)));
+    }
+
     #[test]
     fn non_bluetooth_and_unknown_inputs_have_no_headset() {
         assert_eq!(super::bluetooth_output_name("no such microphone"), None);

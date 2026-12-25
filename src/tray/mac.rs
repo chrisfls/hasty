@@ -37,5 +37,6 @@ pub fn run_loop(mut app: App, rx: Receiver<Main>) {
         if !drain(&mut app, &rx) {
             return;
         }
+        app.tick();
     }
 }

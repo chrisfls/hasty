@@ -20,8 +20,8 @@ impl App {
     /// Handy's rows in Handy's order, then hasty's files.
     pub(super) fn page_debug(&mut self, ui: &mut egui::Ui) {
         self.debug_card(ui);
-        // Windows only: the other systems register shortcuts, with no hook to check.
-        if cfg!(windows) {
+        // Not on Linux, where only root may listen, as a rule.
+        if cfg!(any(windows, target_os = "macos")) {
             self.diagnostic_card(ui);
         }
         ui::card(ui, "", |ui| {
@@ -235,6 +235,22 @@ impl App {
                     ui.label(RichText::new(tr("Listening… press your shortcut a few times (e.g. Option+Space)").replace("Option+Space", &keys)).color(ui::ink(ui, ACCENT))); // no-tr
                 });
                 ui.ctx().request_repaint_after(Duration::from_millis(200));
+            } else if let Some(e) = kbdiag::error() {
+                ui::wrapped(ui, RichText::new(trf("Diagnostic failed: {{error}}", &[("error", &e)])).color(ui::ink(ui, DANGER)), true);
+                ui.add_space(8.0);
+                return;
+            }
+            let (secure, holder) = kbdiag::secure();
+            if cfg!(target_os = "macos") && !running {
+                let mut line = format!("{}: {}", tr("Secure Input"), tr(if secure { "enabled" } else { "disabled" }));
+                if secure {
+                    line += " — "; // no-tr
+                    line += &match &holder {
+                        Some((pid, name)) => trf("held by {{name}} (pid {{pid}})", &[("name", name), ("pid", &pid.to_string())]),
+                        None => tr("no visible holder"),
+                    };
+                }
+                ui.label(line);
             }
             egui::Grid::new("kbdiag").num_columns(4).spacing(vec2(24.0, 4.0)).show(ui, |ui| {
                 for (label, n) in [("Key down", c.key_down), ("Key up", c.key_up), ("Modifiers", c.modifiers), ("Mouse", c.mouse)] {
@@ -246,7 +262,9 @@ impl App {
                 ui.end_row();
             });
             if !running {
-                let (text, color) = if c.ok() {
+                let (text, color) = if secure && c.key_down == 0 {
+                    (tr("Secure Input is blocking key events — keyed shortcuts cannot work until it is resolved."), DANGER)
+                } else if c.ok() {
                     (tr("Key events are reaching hasty normally."), GOOD)
                 } else if c.none() {
                     (tr("No events captured — did you press any keys during the test?"), DANGER)

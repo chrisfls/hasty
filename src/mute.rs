@@ -39,9 +39,9 @@ mod imp {
     }
 }
 
-/// Linux: PipeWire (wpctl), then PulseAudio (pactl), then ALSA (amixer), as
-/// Handy does. macOS: AppleScript's output muted.
-#[cfg(unix)]
+/// PipeWire (wpctl), then PulseAudio (pactl), then ALSA (amixer), as Handy
+/// does.
+#[cfg(all(unix, not(target_os = "macos")))]
 mod imp {
     use std::process::{Command, Stdio};
     use std::sync::Mutex;
@@ -53,7 +53,6 @@ mod imp {
         o.status.success().then(|| String::from_utf8_lossy(&o.stdout).to_lowercase())
     }
 
-    #[cfg(target_os = "linux")]
     fn get() -> Option<bool> {
         if let Some(s) = out("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]) {
             return Some(s.contains("[muted]"));
@@ -65,7 +64,6 @@ mod imp {
         Some(s.contains("[off]"))
     }
 
-    #[cfg(target_os = "linux")]
     fn set(mute: bool) {
         let v = if mute { "1" } else { "0" };
         if out("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", v]).is_some() {
@@ -75,20 +73,6 @@ mod imp {
             return;
         }
         let _ = out("amixer", &["-q", "set", "Master", if mute { "mute" } else { "unmute" }]);
-    }
-
-    #[cfg(target_os = "macos")]
-    fn get() -> Option<bool> {
-        match out("osascript", &["-e", "output muted of (get volume settings)"])?.trim() {
-            "true" => Some(true),
-            "false" => Some(false),
-            _ => None,
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    fn set(mute: bool) {
-        let _ = out("osascript", &["-e", &format!("set volume output muted {mute}")]);
     }
 
     pub fn mute() {
@@ -102,6 +86,51 @@ mod imp {
     pub fn restore() {
         if let Some(false) = WAS.lock().unwrap().take() {
             set(false);
+        }
+    }
+}
+
+/// The device's own switch, and AppleScript's, which Handy uses and which
+/// takes far longer, for a device without one.
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::process::{Command, Stdio};
+    use std::sync::Mutex;
+
+    use crate::audio::{default_output, muted, set_muted};
+
+    /// What we muted, and only that: the device, or None through AppleScript.
+    static OURS: Mutex<Option<Option<u32>>> = Mutex::new(None);
+
+    fn script(line: &str) -> Option<String> {
+        let o = Command::new("osascript").args(["-e", line]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    }
+
+    pub fn mute() {
+        let device = default_output();
+        let done = match device.and_then(|d| Some((d, muted(d)?))) {
+            Some((_, true)) => return,
+            Some((d, false)) if set_muted(d, true) => Some(d),
+            _ => {
+                if script("output muted of (get volume settings)").as_deref() != Some("false") || script("set volume output muted true").is_none() {
+                    return;
+                }
+                None
+            }
+        };
+        *OURS.lock().unwrap() = Some(done);
+    }
+
+    pub fn restore() {
+        match OURS.lock().unwrap().take() {
+            Some(Some(d)) => {
+                set_muted(d, false);
+            }
+            Some(None) => {
+                script("set volume output muted false");
+            }
+            None => {}
         }
     }
 }

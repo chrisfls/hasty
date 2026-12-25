@@ -9,7 +9,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::{dispatch, Command, TX};
+use super::{dispatch, Command, ModelState, TX};
 use crate::worker::Msg;
 
 const WM_HASTY: u32 = WM_APP + 20;
@@ -47,6 +47,9 @@ pub fn listen(tx: Sender<Msg>) {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_HASTY {
+        if wp.0 == Command::ModelState as usize {
+            return LRESULT(crate::remote::selected_state() as isize);
+        }
         if let Some(c) = Command::from(wp.0) {
             crate::log!("remote command {c:?}");
             dispatch(c);
@@ -66,6 +69,40 @@ pub fn send(c: Command) -> bool {
     }
 }
 
+/// Asks the running instance where its model is. None when none runs, or it is
+/// too old to say.
+pub fn model_state() -> Option<ModelState> {
+    unsafe {
+        let h = FindWindowExW(Some(HWND_MESSAGE), None, w!("hasty-ipc"), None).ok().filter(|h| !h.is_invalid())?;
+        let mut answer = 0usize;
+        SendMessageTimeoutW(h, WM_HASTY, WPARAM(Command::ModelState as usize), LPARAM(0), SMTO_ABORTIFHUNG, 200, Some(&mut answer));
+        ModelState::from(answer)
+    }
+}
+
 pub fn running() -> bool {
     unsafe { FindWindowExW(Some(HWND_MESSAGE), None, w!("hasty-ipc"), None).is_ok_and(|h| !h.is_invalid()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "talks to a hasty that is running instead"]
+    fn says_where_the_model_is() {
+        assert_eq!(model_state(), None);
+        std::thread::spawn(|| unsafe {
+            listen(std::sync::mpsc::channel().0);
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                DispatchMessageW(&msg);
+            }
+        });
+        let began = std::time::Instant::now();
+        while !running() && began.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(model_state(), Some(ModelState::Unloaded));
+    }
 }

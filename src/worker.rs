@@ -484,6 +484,7 @@ fn stopped(cfg: &Config) {
 /// shortcut to the other loads nothing.
 fn transcriber(mut cfg: Config, work: Receiver<Work>, back: Sender<Msg>) {
     let mut engines: Vec<Remote> = Vec::new();
+    crate::remote::select(cfg.model_path());
     loop {
         match work.recv_timeout(Duration::from_secs(5)) {
             Ok(Work::Take(job)) => {
@@ -511,6 +512,7 @@ fn transcriber(mut cfg: Config, work: Receiver<Work>, back: Sender<Msg>) {
                     engines.clear();
                 }
                 cfg = *c;
+                crate::remote::select(cfg.model_path());
             }
             Ok(Work::Unload) => {
                 crate::remote::trust_gpu();

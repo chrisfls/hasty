@@ -12,7 +12,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 
 | Handy | hasty | Status | Notes |
 |---|---|---|---|
-| Shortcuts (transcribe, post-process, cancel) | `hotkeys.*` | ✅ | Also a modifier alone, the left or right one only, `fn` and mouse buttons, through Handy's own key library. On Linux those need access to `/dev/input`, as in Handy. On macOS a password field silences them; the plain ones keep working. Handy names the app that does it, in its panel and tray, and falls back to plain shortcuts for the one-sided ones |
+| Shortcuts (transcribe, post-process, cancel) | `hotkeys.*` | ✅ | Also a modifier alone, the left or right one only, `fn` and mouse buttons, through Handy's own key library. On Linux those need access to `/dev/input`, as in Handy. On macOS, Secure Input (a password field, or a program that left it on) hides from every program the keys of the one-sided ones and those with `fn`. As in Handy, the panel and the tray icon then name the program that may be doing it, and until it ends either side's modifier works. Those with `fn` have no such stand-in |
 | Shortcut activation (hold / toggle / both) | `hotkeys.mode` | ✅ | |
 | Hold threshold | `hotkeys.hold_threshold_ms` | ✅ | Debug page, as in Handy |
 | Keyboard implementation | `hotkeys.implementation` | ✅ | On the Advanced page while experimental features are on, as in Handy. `hook`, `register_hotkey`, `none` |
@@ -40,7 +40,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | Always-on microphone | `audio.always_on` | ✅ | Debug page, as in Handy |
 | Keep the stream open between takes | `audio.keep_open` | ✅ | |
 | AirPods mode | `audio.airpods_mode` | ✅ | macOS, as in Handy: plays silence to a Bluetooth headset while recording so it stays in its microphone profile |
-| Mute while recording | `audio.mute_while_recording` | ✅ | General page, as in Handy. On macOS it goes through `osascript`, which is slower than Handy's CoreAudio |
+| Mute while recording | `audio.mute_while_recording` | ✅ | General page, as in Handy |
 | Extra recording buffer | `audio.extra_buffer_ms` | ✅ | |
 | Audio feedback, volume | `feedback.sounds`, `feedback.volume` | ✅ | |
 | Sound theme (marimba / pop / custom) | `feedback.sound_theme`, `custom_*` | ✅ | |
@@ -93,7 +93,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | Handy | hasty | Status | Notes |
 |---|---|---|---|
 | Enabled | `post_process.enabled` | ✅ | |
-| Provider, base URL, API key, model | `post_process.providers` | 🟡 | hasty adds CLI and script providers. No Apple Intelligence, which needs a part written in Swift. Reasoning is turned off for the endpoints that Handy does it for |
+| Provider, base URL, API key, model | `post_process.providers` | ✅ | hasty adds CLI and script providers. Apple Intelligence is there on Macs with Apple Silicon, as in Handy, when hasty was built with the macOS 26 SDK. Its answers have not been tried yet. Reasoning is turned off for the endpoints that Handy does it for |
 | Fetch the provider's model list | panel, `hasty provider models` | ✅ | |
 | Prompts (add, edit, delete, select) | `post_process.prompts`, `selected_prompt` | ✅ | |
 | Structured output | `structured_output` per provider | ✅ | |
@@ -118,13 +118,13 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | Screen readers and keyboard use | panel | ✅ | Every control has a name for screen readers and shows its focus |
 | Open log and data folders | panel, `hasty log path`, `hasty config path` | ✅ | |
 | Live log viewer | panel, `hasty log -f` | ✅ | |
-| Keyboard diagnostic | panel, `hasty diagnose` | 🟡 | Windows only; Handy shows it on macOS only. On Linux and macOS the system reports most shortcuts to hasty, with no hook to check; only modifiers alone, one side only, `fn` and mouse buttons are watched for |
+| Keyboard diagnostic | panel, `hasty diagnose` | ✅ | macOS, as in Handy, and Windows. On Linux only from the terminal, with access to `/dev/input` |
 | Experimental features toggle | `app.experimental` | ✅ | |
-| Onboarding, and its preview | `app.onboarded`, `hasty settings welcome` | 🟡 | Suggests the system's languages and asks for the permissions the system withholds, as in Handy; the panel says so too when one is lost later. Closed halfway, it starts over, and its Try It has no microphone list |
+| Onboarding, and its preview | `app.onboarded`, `hasty settings welcome` | ✅ | Suggests the system's languages, asks for the permissions the system withholds and goes on where you closed it, as in Handy; the panel says so too when a permission is lost later. Its Try It always has the microphone list, which Handy shows once it heard nothing |
 | Portable mode | a `portable` file next to the executable | ✅ | Settings, history and models go in a `Data` folder beside it |
 | Transcription hook | `<data dir>/hooks/transcription` | ✅ | Gets the transcript on stdin and prints the text to paste |
 | What's new preview | Debug page | 🟡 | Opens the release's page |
-| Version and update check | under every page, About page, `hasty version --check` | ✅ | The line under every page also has the model in use, as in Handy, but not whether it is loaded |
+| Version and update check | under every page, About page, `hasty version --check` | ✅ | The line under every page also has the model in use, and its dot shows whether it is loaded, as in Handy |
 | Donate link | — | ➖ | Points at Handy's donations, which are not hasty's to collect |
 
 ## Command line
@@ -184,6 +184,6 @@ The panel follows Handy's order of pages, groups and rows. It keeps these choice
 Releases:
 
 - hasty has builds for Windows x64, Linux x64 and macOS on Apple Silicon. Handy also has them for Macs with Intel, and for Windows and Linux on ARM, and packs Linux ones as deb, rpm and AppImage.
-- hasty's macOS build is not signed or notarized, and its updates are checked against a sha256 from the same release, not a signature. Handy signs both.
+- hasty's macOS build is not signed or notarized, and its updates are checked against a sha256 from the same release, not a signature. Handy signs both, and its Windows build too.
 
 Done is not tested everywhere: see the README for what has run on each system.

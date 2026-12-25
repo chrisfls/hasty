@@ -14,6 +14,9 @@ pub fn default_config() -> Cow<'static, str> {
     if cfg!(target_os = "linux") {
         return text.replace("paste_delay_after_ms = 150", "paste_delay_after_ms = 500").into();
     }
+    if crate::apple::OFFERED {
+        return format!("{text}\n[[post_process.providers]]\nname = \"Apple Intelligence\"\nkind = \"apple\"   # on this Mac, with no key\n").into();
+    }
     text.into()
 }
 
@@ -182,7 +185,7 @@ pub struct Prompt {
 #[serde(default)]
 pub struct Provider {
     pub name: String,
-    /// command | openai | anthropic
+    /// command | openai | anthropic | apple
     pub kind: String,
     /// argv for kind = "command"; the prompt goes to stdin.
     pub command: Vec<String>,

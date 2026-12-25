@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod apple;
 mod audio;
 mod catalog;
 mod chinese;
@@ -21,6 +22,7 @@ mod overlay;
 mod paste_tx;
 mod postprocess;
 mod remote;
+mod secure_input;
 mod settings;
 mod sound;
 mod text;

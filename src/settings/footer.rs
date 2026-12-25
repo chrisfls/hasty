@@ -10,10 +10,11 @@ use std::time::Duration;
 use eframe::egui::{self, vec2, Align, Margin, RichText};
 
 use super::icons;
-use super::ui::{self, tr, trf, Weight, ACCENT, DANGER, GOOD};
+use super::ui::{self, tr, trf, Weight, ACCENT, DANGER, GOOD, WARNING};
 use super::{App, Page};
 use crate::catalog;
 use crate::config::Config;
+use crate::ipc::ModelState;
 use crate::update::{self, Release};
 
 const HEIGHT: f32 = 40.0;
@@ -187,13 +188,24 @@ impl App {
             let rest = vec2(ui.available_width(), HEIGHT);
             ui.allocate_ui_with_layout(rest, ui::lead(Align::Center), |ui| {
                 let ready = model.is_some();
-                let color = if status.is_some() { ACCENT } else if ready { GOOD } else { DANGER };
+                let (color, state) = match self.model_state {
+                    _ if status.is_some() => (ACCENT, None),
+                    _ if !ready => (DANGER, None),
+                    Some(ModelState::Unloaded) => (ui::weak(ui), Some(tr("Model Unloaded"))),
+                    Some(ModelState::Loading) => (WARNING, Some(tr("Loading..."))),
+                    Some(ModelState::Loaded) => (GOOD, Some(tr("Model Ready"))),
+                    None => (GOOD, None),
+                };
                 let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
                 ui.painter().circle_filled(dot.center(), 4.0, color);
                 let shown = status.or(model).unwrap_or_else(|| tr("No Model - Download Required"));
                 ui.spacing_mut().interact_size.y = 28.0;
                 let r = ui::combo("footer-model").width(220.0).height(320.0).selected_text(RichText::new(&shown).size(12.5)).show_ui(ui, |ui| self.model_menu(ui));
-                let name = format!("{}: {shown}", tr("Model")); // no-tr
+                let mut name = format!("{}: {shown}", tr("Model")); // no-tr
+                if let Some(s) = state {
+                    name = format!("{name} ({s})"); // no-tr
+                    r.response.clone().on_hover_text(s);
+                }
                 r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name));
                 if let Some(text) = job {
                     let b = egui::Button::new(RichText::new(text).size(12.5).color(ui::weak(ui))).frame(false).truncate();

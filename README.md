@@ -109,7 +109,8 @@ On X11 hasty sends the keys itself (XTest). On Wayland, pasting and typing need 
 `wtype`, `kwtype` (KDE), `dotool` or `ydotool`, plus `wl-clipboard` on GNOME. The tray needs a StatusNotifierItem host, which KDE,
 LXQt, Xfce and most panels have; GNOME needs the AppIndicator extension.
 
-**macOS:** Rust, cmake and the Xcode command line tools; it builds with Metal.
+**macOS:** Rust, cmake and the Xcode command line tools; it builds with Metal. With the macOS 26 SDK
+it also builds `apple-intelligence`, the program behind the Apple Intelligence provider.
 
 ```
 cargo build --release
