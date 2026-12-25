@@ -5,6 +5,7 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::config::{Config, Provider};
@@ -65,7 +66,7 @@ fn clean(s: &str) -> String {
 /// transcript the user message, and the reply JSON {"transcription": ...}.
 fn structured(p: &Provider, template: &str, transcript: &str, timeout: u64) -> Result<String, String> {
     let system = template.replace("${output}", "").trim().to_string();
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "model": p.model,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": transcript}],
         "response_format": {"type": "json_schema", "json_schema": {"name": "transcription_output", "strict": true,
@@ -73,7 +74,7 @@ fn structured(p: &Provider, template: &str, transcript: &str, timeout: u64) -> R
                 "description": "The cleaned and processed transcription text"}},
                 "required": ["transcription"], "additionalProperties": false}}},
     });
-    let out = chat(p, "chat/completions", &body, timeout)?;
+    let out = without_reasoning(p, &mut body, |b| chat(p, "chat/completions", b, timeout))?;
     let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| format!("bad response: {e}"))?;
     let content = clean(&reply(&v)?);
     Ok(match serde_json::from_str::<serde_json::Value>(&content) {
@@ -86,14 +87,60 @@ fn structured(p: &Provider, template: &str, transcript: &str, timeout: u64) -> R
 /// ships with Windows 10+, macOS and Linux; no HTTP/TLS stack in hasty.
 fn http(p: &Provider, prompt: &str, timeout: u64) -> Result<String, String> {
     let anthropic = p.kind == "anthropic";
-    let body = if anthropic {
+    let mut body = if anthropic {
         serde_json::json!({"model": p.model, "max_tokens": 4096, "messages": [{"role": "user", "content": prompt}]})
     } else {
         serde_json::json!({"model": p.model, "messages": [{"role": "user", "content": prompt}]})
     };
-    let out = chat(p, if anthropic { "messages" } else { "chat/completions" }, &body, timeout)?;
+    let out = if anthropic {
+        chat(p, "messages", &body, timeout)?
+    } else {
+        without_reasoning(p, &mut body, |b| chat(p, "chat/completions", b, timeout))?
+    };
     let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| format!("bad response: {e}"))?;
     reply(&v)
+}
+
+/// The field that tells the endpoint not to reason first, which takes seconds
+/// and rarely helps here. As in Handy, only OpenRouter and the endpoints it has
+/// no preset for get one.
+fn reasoning_off(p: &Provider) -> Option<(&'static str, serde_json::Value)> {
+    let url = expand_env(&p.base_url).to_lowercase();
+    let host = url.split("://").last().unwrap_or("").split('/').next().unwrap_or("");
+    let is = |d: &str| host == d || host.ends_with(&format!(".{d}"));
+    if is("openrouter.ai") {
+        Some(("reasoning", serde_json::json!({"effort": "none", "exclude": true})))
+    } else if is("deepseek.com") {
+        Some(("thinking", serde_json::json!({"type": "disabled"})))
+    } else if ["openai.com", "z.ai", "groq.com", "cerebras.ai", "api.aws"].into_iter().any(is) {
+        None
+    } else {
+        Some(("reasoning_effort", "none".into()))
+    }
+}
+
+/// Sends `body` with reasoning turned off, and again without that when the
+/// endpoint refuses it. It remembers those that do.
+fn without_reasoning(p: &Provider, body: &mut serde_json::Value, send: impl Fn(&serde_json::Value) -> Result<String, String>) -> Result<String, String> {
+    static REFUSED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    let key = (p.base_url.clone(), p.model.clone());
+    let off = reasoning_off(p).filter(|_| !REFUSED.lock().unwrap().contains(&key));
+    let Some((name, value)) = off else { return send(body) };
+    body[name] = value;
+    let r = send(body);
+    // curl's words for an HTTP status.
+    if !r.as_ref().is_err_and(|e| e.contains("error: 400") || e.contains("error: 422")) {
+        return r;
+    }
+    if let Some(b) = body.as_object_mut() {
+        b.remove(name);
+    }
+    let r = send(body);
+    if r.is_ok() {
+        log!("'{}' refuses '{name}'; asking without it", p.name);
+        REFUSED.lock().unwrap().push(key);
+    }
+    r
 }
 
 /// The text of an OpenAI-compatible or Anthropic reply. Err when the model
@@ -158,6 +205,26 @@ pub fn list_models(p: &Provider) -> Result<Vec<String>, String> {
     Ok(ids)
 }
 
+/// Reads `from` in the background. What comes back gives the text, once the
+/// program ended: something it left running may keep the pipe open, so the
+/// end of it is waited for only a moment.
+fn collect(mut from: impl Read + Send + 'static) -> impl FnOnce() -> String {
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let (its, (tx, ended)) = (said.clone(), mpsc::channel::<()>());
+    std::thread::spawn(move || {
+        let _ended = tx;
+        let mut part = [0; 8192];
+        while let Ok(n @ 1..) = from.read(&mut part) {
+            its.lock().unwrap().extend_from_slice(&part[..n]);
+        }
+    });
+    move || {
+        let _ = ended.recv_timeout(Duration::from_secs(1));
+        let v = said.lock().unwrap();
+        String::from_utf8_lossy(&v).into_owned()
+    }
+}
+
 fn exec(argv: &[String], stdin: &str, transcript: &str, timeout: u64) -> Result<String, String> {
     let argv: Vec<String> = argv.iter().map(|a| expand_env(a)).collect();
     let program = resolve(&argv[0]).ok_or_else(|| format!("'{}' not found in PATH", argv[0]))?;
@@ -175,18 +242,8 @@ fn exec(argv: &[String], stdin: &str, transcript: &str, timeout: u64) -> Result<
     std::thread::spawn(move || {
         let _ = sin.write_all(input.as_bytes());
     });
-    let mut sout = child.stdout.take().unwrap();
-    let reader = std::thread::spawn(move || {
-        let mut v = Vec::new();
-        let _ = sout.read_to_end(&mut v);
-        v
-    });
-    let mut serr = child.stderr.take().unwrap();
-    let err_reader = std::thread::spawn(move || {
-        let mut v = Vec::new();
-        let _ = serr.read_to_end(&mut v);
-        v
-    });
+    let out = collect(child.stdout.take().unwrap());
+    let err = collect(child.stderr.take().unwrap());
 
     let deadline = Instant::now() + Duration::from_secs(timeout.max(1));
     let status = loop {
@@ -203,12 +260,10 @@ fn exec(argv: &[String], stdin: &str, transcript: &str, timeout: u64) -> Result<
         }
         std::thread::sleep(Duration::from_millis(25));
     };
-    let out = String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned();
     if !status.success() {
-        let err = String::from_utf8_lossy(&err_reader.join().unwrap_or_default()).into_owned();
-        return Err(format!("exit {status}: {}", err.trim()));
+        return Err(format!("exit {status}: {}", err().trim()));
     }
-    Ok(out)
+    Ok(out())
 }
 
 /// Handy's transcription hook: `<data dir>/hooks/transcription` gets the
@@ -287,7 +342,7 @@ pub fn resolve(name: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{curl_config, hook_in, reply};
+    use super::{curl_config, hook_in, reply, reasoning_off, without_reasoning};
     use crate::config::Provider;
 
     #[test]
@@ -332,5 +387,27 @@ mod tests {
         std::fs::write(&f, bad).unwrap();
         assert_eq!(hook_in(&dir, "hello"), "hello", "a failing hook keeps the text");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn asks_again_without_what_turns_reasoning_off() {
+        let p = |url: &str| Provider { name: "x".into(), kind: "openai".into(), base_url: url.into(), ..Default::default() };
+        let field = |url| reasoning_off(&p(url)).map(|f| f.0);
+        assert_eq!(field("http://localhost:11434/v1"), Some("reasoning_effort"));
+        assert_eq!(field("https://openrouter.ai/api/v1"), Some("reasoning"));
+        assert_eq!(field("https://api.deepseek.com"), Some("thinking"));
+        assert_eq!(field("https://api.openai.com/v1"), None);
+
+        let custom = p("http://refuses.test/v1");
+        let sent = std::cell::RefCell::new(Vec::new());
+        let ask = || {
+            without_reasoning(&custom, &mut serde_json::json!({"model": "m"}), |b| {
+                let has = b["reasoning_effort"].is_string();
+                sent.borrow_mut().push(has);
+                if has { Err("exit 22: curl: (22) The requested URL returned error: 400".into()) } else { Ok("fine".into()) }
+            })
+        };
+        assert_eq!((ask(), ask()), (Ok("fine".into()), Ok("fine".into())));
+        assert_eq!(*sent.borrow(), [true, false, false]);
     }
 }

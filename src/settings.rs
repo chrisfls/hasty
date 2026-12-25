@@ -88,18 +88,27 @@ struct App {
     page: Page,
     error: String,
     mtime: Option<SystemTime>,
+    /// The config file cannot be read, so a change here writes a new one.
+    broken: bool,
     /// When the last change hit the disk, for the "Saved" note.
     saved_at: Option<Instant>,
     applied_theme: String,
+    applied_language: String,
+    /// The page the last frame showed.
+    shown: Page,
     /// Interface language whose font is loaded.
     font_lang: String,
     fonts: HashSet<String>,
     all_fonts: bool,
     /// Which hotkey field waits for a key press.
     capturing: Option<&'static str>,
-    /// Linux and macOS: the global shortcuts are off while a field captures,
-    /// or the system would take the keys before this window sees them.
-    #[cfg(unix)]
+    /// Sees the keys this window does not, while a field captures.
+    capture: Option<crate::hotkey::Capture>,
+    /// The shortcut this window saw, and whether it means to give up. It
+    /// waits a moment for what `capture` saw, which knows more.
+    pressed: Option<(Instant, bool, String)>,
+    /// The global shortcuts are off while a field captures, or they would
+    /// take the keys before this window sees them.
     hotkeys_off: bool,
     /// The main hasty ran when the panel opened: quitting it closes the
     /// panel too, as quitting Handy closes its window.
@@ -139,6 +148,8 @@ struct App {
     // Post Process
     edit_provider: usize,
     command: String,
+    /// The provider's name while you type it.
+    name_draft: Option<String>,
     show_key: bool,
     models_rx: Option<Receiver<Result<Vec<String>, String>>>,
     provider_models: Vec<String>,
@@ -182,9 +193,9 @@ fn history_path() -> PathBuf {
 
 impl App {
     fn new(page: Page) -> Self {
-        let (cfg, error) = match Config::load() {
-            Ok(c) => (c, String::new()),
-            Err(e) => (Config::default(), format!("{e}. Showing the defaults; fix the file or change a setting here to rewrite it.")),
+        let (cfg, error, broken) = match Config::load() {
+            Ok(c) => (c, String::new(), false),
+            Err(e) => (Config::default(), format!("{e}. Showing the defaults; fix the file or change a setting here to rewrite it."), true),
         };
         i18n::init(&cfg.app.language);
         let mut a = App {
@@ -193,13 +204,17 @@ impl App {
             page,
             error,
             mtime: mtime(&Config::path()),
+            broken,
             saved_at: None,
             applied_theme: String::new(),
+            applied_language: String::new(),
+            shown: page,
             font_lang: String::new(),
             fonts: HashSet::new(),
             all_fonts: false,
             capturing: None,
-            #[cfg(unix)]
+            capture: None,
+            pressed: None,
             hotkeys_off: false,
             follow_main: crate::ipc::running(),
             main_checked: Instant::now(),
@@ -227,6 +242,7 @@ impl App {
             filler_input: String::new(),
             edit_provider: 0,
             command: String::new(),
+            name_draft: None,
             show_key: false,
             models_rx: None,
             provider_models: Vec::new(),
@@ -264,15 +280,27 @@ impl App {
         let pp = &self.cfg.post_process;
         self.edit_provider = pp.providers.iter().position(|p| p.name == pp.provider).unwrap_or(0);
         self.command = pp.providers.get(self.edit_provider).map(|p| p.command.join("\n")).unwrap_or_default();
+        self.name_draft = None;
         self.draft_for = "\u{0}".into();
         self.creating = false;
     }
 
+    /// Puts the default file in place of the old one, which stays beside it.
+    fn start_over(&mut self) -> Result<(), String> {
+        Config::start_over()?;
+        self.saved = Config::load()?;
+        self.broken = false;
+        self.error.clear();
+        Ok(())
+    }
+
     fn save(&mut self) {
-        if self.cfg == self.saved {
+        // A preview keeps its choices off the disk.
+        if self.cfg == self.saved || self.welcome_previewing() {
             return;
         }
-        match self.cfg.save_over(&self.saved) {
+        let ready = if self.broken { self.start_over() } else { Ok(()) };
+        match ready.and_then(|()| self.cfg.save_over(&self.saved)) {
             Ok(()) => {
                 self.saved = self.cfg.clone();
                 self.saved_at = Some(Instant::now());
@@ -294,17 +322,20 @@ impl App {
                 Ok(c) => {
                     self.cfg = c.clone();
                     self.saved = c;
+                    self.broken = false;
                     self.sync_buffers();
                     self.error.clear();
                 }
-                Err(e) => self.error = e,
+                Err(e) => {
+                    self.error = e;
+                    self.broken = true;
+                }
             }
         }
         let h = mtime(&history_path());
         if h != self.history_mtime {
             self.history_mtime = h;
-            self.history = crate::history::entries();
-            self.starred = crate::history::starred();
+            self.reload_history();
         }
     }
 
@@ -395,17 +426,21 @@ impl App {
         });
         if start {
             self.capturing = if capturing { None } else { Some(field) };
+            self.pressed = None;
         }
         if capturing {
-            let pressed = ui.input(|i| {
-                i.events.iter().find_map(|e| match e {
-                    egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
-                    _ => None,
-                })
-            });
-            if let Some((key, m)) = pressed {
-                if key != egui::Key::Escape {
-                    match crate::hotkey::normalize(&ui::combo_name(key, m)) {
+            let win = |i: &egui::InputState| i.key_down(egui::Key::SuperLeft) || i.key_down(egui::Key::SuperRight);
+            if let Some((escape, name)) = ui.input(|i| ui::pressed_combo(&i.events, win(i))) {
+                self.pressed.get_or_insert((Instant::now(), escape, name));
+            }
+            // A modifier alone or a mouse button never gets to the window.
+            let watched = self.capture.as_mut().and_then(|c| c.poll());
+            ui.ctx().request_repaint_after(Duration::from_millis(30));
+            let wait = Duration::from_millis(if self.capture.is_some() { 80 } else { 0 });
+            let shortcut = watched.map(|w| (false, w)).or_else(|| self.pressed.take_if(|p| p.0.elapsed() >= wait).map(|p| (p.1, p.2)));
+            if let Some((escape, name)) = shortcut {
+                if !escape {
+                    match crate::hotkey::normalize(&name) {
                         Ok(n) => {
                             *value = n;
                             self.error.clear();
@@ -460,7 +495,6 @@ impl App {
     fn go_to(&mut self, key: &str) {
         if self.page != Page::Welcome && !key.is_empty() {
             self.page = page_of(key);
-            self.capturing = None;
         }
         if key == UPDATE {
             self.check_updates();
@@ -519,7 +553,18 @@ impl eframe::App for App {
                 _ => egui::ThemePreference::System,
             });
         }
+        if self.applied_language != self.cfg.app.language {
+            self.applied_language = self.cfg.app.language.clone();
+            i18n::init(&self.applied_language);
+        }
         self.load_fonts(&ctx, false);
+        // What waits for an answer ends with its page.
+        if self.shown != self.page {
+            self.shown = self.page;
+            self.capturing = None;
+            self.confirm_delete = None;
+            self.name_draft = None;
+        }
         // An update restarts it.
         if self.follow_main && !self.installing() && self.relaunch.is_none() && self.main_checked.elapsed() >= Duration::from_secs(1) {
             self.main_checked = Instant::now();
@@ -527,9 +572,10 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
-        #[cfg(unix)]
         if self.capturing.is_some() != self.hotkeys_off {
             self.hotkeys_off = self.capturing.is_some();
+            let plain = self.cfg.hotkeys.implementation != "hook";
+            self.capture = if self.hotkeys_off { crate::hotkey::Capture::new(plain) } else { None };
             crate::ipc::send(if self.hotkeys_off { crate::ipc::Command::Suspend } else { crate::ipc::Command::Resume });
         }
         // Debug mode, as in Handy: Ctrl+Shift+D, or Cmd+Shift+D on macOS.
@@ -548,10 +594,7 @@ impl eframe::App for App {
         let pl = p(ui);
         if self.page == Page::Welcome {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(pl.page)).show(ui, |ui| self.page_welcome(ui));
-            // A preview keeps its choices off the disk.
-            if !self.welcome_previewing() {
-                self.save();
-            }
+            self.save();
             ctx.request_repaint_after(Duration::from_secs(1));
             return;
         }
@@ -582,8 +625,6 @@ impl eframe::App for App {
                     }
                     if nav_item(ui, self.page == page, icon, &tr(name)) {
                         self.page = page;
-                        self.capturing = None;
-                        self.confirm_delete = None;
                     }
                 }
             }));
@@ -689,10 +730,12 @@ pub fn run(page: Option<&str>) {
     }
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     // A capture left open must not keep the shortcuts off.
-    #[cfg(unix)]
     crate::ipc::send(crate::ipc::Command::Resume);
-    // Without a tray icon, closing the panel quits hasty, as in Handy.
-    crate::ipc::send(crate::ipc::Command::PanelClosed);
+    // Without a tray icon, closing the panel quits hasty, as in Handy. After
+    // an update the panel comes back.
+    if !work::reopens() {
+        crate::ipc::send(crate::ipc::Command::PanelClosed);
+    }
     work::finish();
 }
 
@@ -720,15 +763,19 @@ mod tests {
         app.cfg.app.debug_mode = true;
         app.cfg.transcription.spoken_languages = vec!["en".into(), "pt".into()];
         app.cfg.transcription.custom_words = vec!["Claude".into()]; // no-tr
-        app.history = vec![crate::history::Entry { time: "2026-01-02 03:04:05".into(), text: "Text.".into(), raw: None, post: false, translate: false, file: None }]; // no-tr
+        app.history = vec![crate::history::Entry { time: "2026-01-02 03:04:05".into(), text: "Text.".into(), ..Default::default() }]; // no-tr
         app.channels.insert(app.cfg.audio.microphone.clone(), 2);
         app.sync_buffers();
         let ctx = egui::Context::default();
         ctx.set_fonts(ui::fonts());
         ctx.enable_accesskit();
         let (mut unnamed, mut all) = (Vec::new(), Vec::new());
-        for page in [Page::General, Page::Models, Page::Advanced, Page::PostProcess, Page::History, Page::Debug, Page::About, Page::Experimental] {
+        app.start_welcome(true, Page::General);
+        app.welcome.as_mut().unwrap().ask = true;
+        let pages = PAGES.iter().map(|p| (p.0, 0)).chain((0..5).map(|step| (Page::Welcome, step)));
+        for (page, step) in pages {
             app.page = page;
+            app.welcome.as_mut().unwrap().step = step;
             for _ in 0..2 {
                 let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(940.0, 4000.0))), ..Default::default() };
                 let mut out = ctx.run_ui(input, |ui| {
@@ -746,7 +793,7 @@ mod tests {
                     );
                     let named = n.label().is_some_and(|l| !l.trim().is_empty()) || n.labelled_by().iter().any(|id| labels.get(id).is_some_and(|l| !l.is_empty()));
                     if control && !named {
-                        unnamed.push(format!("{:?} {:?} {:?} {:?}", page_keys()[PAGES.iter().position(|p| p.0 == page).unwrap()], n.role(), n.value(), n.bounds()));
+                        unnamed.push(format!("{:?} {step} {:?} {:?} {:?}", app.page_title(), n.role(), n.value(), n.bounds()));
                     }
                 }
             }

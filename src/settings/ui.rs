@@ -569,6 +569,23 @@ pub fn danger_button(ui: &mut egui::Ui, text: impl Txt) -> bool {
     ui.add(egui::Button::new(RichText::new(text.txt()).color(ink(ui, DANGER)))).clicked()
 }
 
+/// A red button that asks once more before it counts; `asked` holds `id`
+/// meanwhile.
+pub fn confirmed(ui: &mut egui::Ui, asked: &mut Option<String>, id: &str, label: &str) -> bool {
+    if asked.as_deref() != Some(id) {
+        if danger_button(ui, label) {
+            *asked = Some(id.into());
+        }
+        return false;
+    }
+    let yes = ui.add(egui::Button::new(RichText::new(tr(label)).color(Color32::WHITE)).fill(DANGER_FILL)).clicked();
+    let no = ui.button(tr("Cancel")).clicked();
+    if yes || no {
+        *asked = None;
+    }
+    yes
+}
+
 pub fn accent_button(ui: &mut egui::Ui, text: impl Txt) -> egui::Response {
     ui.add(egui::Button::new(RichText::new(text.txt()).color(Color32::WHITE).medium()).fill(FILL).stroke(Stroke::NONE))
 }
@@ -668,7 +685,8 @@ pub fn path_label(ui: &mut egui::Ui, path: &std::path::Path) -> egui::Response {
 
 /// "ctrl+shift+space" → "Ctrl + Shift + Space".
 pub fn pretty_keys(s: &str) -> String {
-    s.split('+')
+    s.replace('_', " ") // "alt_right"
+        .split('+')
         .map(|k| {
             let mut c = k.chars();
             c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
@@ -678,20 +696,32 @@ pub fn pretty_keys(s: &str) -> String {
 }
 
 /// "ctrl+shift+space" from an egui key event.
-pub fn combo_name(key: egui::Key, m: egui::Modifiers) -> String {
-    let mut parts = Vec::new();
-    if m.ctrl {
-        parts.push("ctrl".to_string());
-    }
-    if m.alt {
-        parts.push("alt".to_string());
-    }
-    if m.shift {
-        parts.push("shift".to_string());
-    }
-    if m.mac_cmd {
-        parts.push("win".to_string());
-    }
+/// The shortcut pressed, and whether it is Escape. Pressing Ctrl for Ctrl+K
+/// is a key event of its own, which does not count. `win` tells that the
+/// Windows key is down, which egui's modifiers know only on macOS.
+pub fn pressed_combo(events: &[egui::Event], win: bool) -> Option<(bool, String)> {
+    use egui::Key::*;
+    let win_event = |e: &egui::Event| match e {
+        egui::Event::Key { key: SuperLeft | SuperRight, pressed, .. } => Some(*pressed),
+        _ => None,
+    };
+    events.iter().enumerate().find_map(|(i, e)| match e {
+        egui::Event::Key { key: ShiftLeft | ShiftRight | ControlLeft | ControlRight | AltLeft | AltRight | SuperLeft | SuperRight | Fn, .. } => None,
+        egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => {
+            // A quick press may start or end among these events.
+            let win = events[..i].iter().rev().find_map(win_event).or_else(|| events[i..].iter().find_map(win_event).map(|p| !p)).unwrap_or(win);
+            let name = combo_name(*key, *modifiers, win);
+            // Shift+1 reads "!", which names no key, but the 1 does.
+            let by_place = physical_key.map(|k| combo_name(k, *modifiers, win)).filter(|n| crate::hotkey::normalize(&name).is_err() && crate::hotkey::normalize(n).is_ok());
+            Some((*key == Escape, by_place.unwrap_or(name)))
+        }
+        _ => None,
+    })
+}
+
+fn combo_name(key: egui::Key, m: egui::Modifiers, win: bool) -> String {
+    let mods = [(m.ctrl, "ctrl"), (m.alt, "alt"), (m.shift, "shift"), (m.mac_cmd || win, "win")];
+    let mut parts: Vec<String> = mods.into_iter().filter(|(on, _)| *on).map(|(_, n)| n.into()).collect();
     parts.push(key.name().to_lowercase().replace(' ', ""));
     parts.join("+")
 }
@@ -703,6 +733,24 @@ pub fn short_model(m: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shortcut_waits_for_its_key() {
+        use egui::{Key, Modifiers};
+        let press = |key, place, modifiers| egui::Event::Key { key, physical_key: Some(place), pressed: true, repeat: false, modifiers };
+        let seen = |e: &[egui::Event], win| pressed_combo(e, win).map(|(_, name)| name);
+        let ctrl = press(Key::ControlLeft, Key::ControlLeft, Modifiers::NONE);
+        assert_eq!(seen(std::slice::from_ref(&ctrl), false), None);
+        assert_eq!(seen(&[ctrl, press(Key::K, Key::K, Modifiers::CTRL)], false).unwrap(), "ctrl+k");
+        assert_eq!(seen(&[press(Key::F9, Key::F9, Modifiers::NONE)], true).unwrap(), "win+f9");
+        let win = |pressed| egui::Event::Key { key: Key::SuperLeft, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        assert_eq!(seen(&[win(true), press(Key::F9, Key::F9, Modifiers::NONE)], false).unwrap(), "win+f9");
+        assert_eq!(seen(&[press(Key::F9, Key::F9, Modifiers::NONE), win(false)], false).unwrap(), "win+f9");
+        assert_eq!(seen(&[win(false), press(Key::F9, Key::F9, Modifiers::NONE)], false).unwrap(), "f9");
+        assert_eq!(seen(&[press(Key::Exclamationmark, Key::Num1, Modifiers::SHIFT)], false).unwrap(), "shift+1");
+        // By its name, not its place, on a French keyboard.
+        assert_eq!(seen(&[press(Key::A, Key::Q, Modifiers::ALT)], false).unwrap(), "alt+a");
+    }
 
     #[test]
     fn coloured_text_is_readable() {

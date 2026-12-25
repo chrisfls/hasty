@@ -749,7 +749,12 @@ impl Download {
                 return;
             }
             *status.lock().unwrap() = Status::Verifying;
-            let result = match sha256_file(&part) {
+            let sum = sha256_file(&part);
+            // The file may be another download's by now.
+            if *cancelled.lock().unwrap() {
+                return;
+            }
+            let result = match sum {
                 Ok(h) if e.sha256.is_empty() || h == e.sha256 => std::fs::rename(&part, e.own_path()).map_err(|x| x.to_string()),
                 Ok(_) => {
                     let _ = std::fs::remove_file(&part);

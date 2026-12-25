@@ -41,6 +41,8 @@ pub(super) struct Left {
     follow_main: bool,
     /// The program to open the panel with again, after an update.
     relaunch: Option<PathBuf>,
+    /// An update under way, and the program it replaces.
+    installing: Option<(Receiver<Result<(), String>>, PathBuf)>,
 }
 
 static LEFT: Mutex<Option<Left>> = Mutex::new(None);
@@ -60,6 +62,11 @@ pub(super) fn only_panel(page: Option<&str>) -> bool {
     }
     let _ = std::fs::write(focus_path(), page.unwrap_or_default());
     false
+}
+
+/// Whether the panel that just closed opens again by itself.
+pub(super) fn reopens() -> bool {
+    LEFT.lock().unwrap().as_ref().is_some_and(|l| l.relaunch.is_some())
 }
 
 fn focus_asked() -> Option<String> {
@@ -113,14 +120,17 @@ impl App {
     }
 
     fn take_work(&mut self) -> Left {
+        // May add to what waits.
+        let files = self.hist.take_reads();
         Left {
             downloads: std::mem::take(&mut self.downloads),
             use_after: std::mem::take(&mut self.use_after),
             job: self.hist.job.take(),
             waiting: std::mem::take(&mut self.hist.waiting),
-            files: self.hist.take_reads(),
+            files,
             follow_main: self.follow_main,
             relaunch: self.relaunch.take(),
+            installing: self.take_install(),
         }
     }
 
@@ -145,8 +155,12 @@ impl Left {
         if self.idle() && self.files.is_empty() {
             return;
         }
-        let downloads: serde_json::Map<_, _> = self.downloads.keys().map(|id| (id.clone(), self.use_after.contains(id).into())).collect();
-        let v = json!({"downloads": downloads, "history": self.waiting, "files": self.files});
+        let mut v = json!({"downloads": {}, "history": self.waiting, "files": self.files});
+        v["downloads"] = self.downloads.keys().map(|id| (id.clone(), self.use_after.contains(id).into())).collect::<serde_json::Map<_, _>>().into();
+        // What was written down before and nobody took up yet stays.
+        if let Some(old) = std::fs::read_to_string(work_path()).ok().and_then(|t| serde_json::from_str(&t).ok()) {
+            v = merged(old, v);
+        }
         if let Err(e) = std::fs::write(work_path(), v.to_string()) {
             log!("cannot keep the panel's work: {e}");
         }
@@ -191,6 +205,19 @@ impl Left {
     }
 }
 
+/// Both lists of work, `old` first.
+fn merged(old: serde_json::Value, new: serde_json::Value) -> serde_json::Value {
+    let mut downloads = old["downloads"].as_object().cloned().unwrap_or_default();
+    downloads.extend(new["downloads"].as_object().cloned().unwrap_or_default());
+    let both = |k: &str| {
+        let mut all: Vec<_> = old[k].as_array().into_iter().chain(new[k].as_array()).flatten().cloned().collect();
+        let mut seen = HashSet::new();
+        all.retain(|x| seen.insert(x.to_string()));
+        all
+    };
+    json!({"downloads": downloads, "history": both("history"), "files": both("files")})
+}
+
 /// After the window closed: finishes its work, unless hasty quits or the
 /// panel opens again first.
 pub(super) fn finish() {
@@ -198,6 +225,17 @@ pub(super) fn finish() {
     let again = |exe: PathBuf, page: &str| {
         let _ = std::process::Command::new(exe).arg("settings").args(Some(page).filter(|p| !p.is_empty())).env(WAIT, "1").spawn();
     };
+    if let Some((done, exe)) = left.installing.take() {
+        // It has to end: it stops the old hasty and starts the new one.
+        left.park();
+        if let Ok(Err(e)) = done.recv() {
+            log!("update failed: {e}");
+        }
+        if let Some(page) = focus_asked() {
+            again(exe, &page);
+        }
+        return;
+    }
     if let Some(exe) = left.relaunch.take() {
         left.park();
         return again(exe, "about");
@@ -215,5 +253,18 @@ pub(super) fn finish() {
         }
         left.step();
         std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parked_work_adds_up() {
+        let old = json!({"downloads": {"a": true}, "history": ["1", "2"], "files": []});
+        let new = json!({"downloads": {"b": false}, "history": ["2", "3"], "files": ["x.wav"]});
+        assert_eq!(merged(old, new.clone()), json!({"downloads": {"a": true, "b": false}, "history": ["1", "2", "3"], "files": ["x.wav"]}));
+        assert_eq!(merged(json!(null), new.clone()), new);
     }
 }

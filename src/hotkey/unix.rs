@@ -1,6 +1,6 @@
 //! Linux (X11) and macOS: the shortcuts are registered with the system through
 //! global-hotkey (XGrabKey on X11, Carbon hot keys on macOS). Both report the
-//! press and the release, so hold-to-talk works in the `hook` mode as well.
+//! press and the release, so hold-to-talk works.
 //! Every call here runs on the main thread, which macOS requires.
 
 use std::cell::RefCell;
@@ -13,17 +13,11 @@ use std::time::Instant;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
-use super::{send, Action, Combo, KeyEvent, ALT, BINDINGS, CTRL, HELD, HOOK, MODE, NONE, SHIFT, TX, WIN};
+use super::{send, Combo, KeyEvent, Slot, ALT, BINDINGS, CTRL, HELD, MODE, NONE, SHIFT, TX, WIN};
 
 thread_local! {
     static MANAGER: RefCell<Option<GlobalHotKeyManager>> = const { RefCell::new(None) };
     static REGISTERED: RefCell<Vec<HotKey>> = const { RefCell::new(Vec::new()) };
-}
-
-#[derive(Clone, Copy)]
-enum Slot {
-    Action(Action),
-    Cancel,
 }
 
 /// Hot key id to what it does, read by the event handler's thread.
@@ -46,15 +40,13 @@ pub fn install(tx: Sender<KeyEvent>) {
 fn on_event(e: GlobalHotKeyEvent) {
     let slot = SLOTS.lock().unwrap().iter().find(|(id, _)| *id == e.id()).map(|(_, s)| *s);
     let Some(slot) = slot else { return };
-    let hold = MODE.load(Ordering::Relaxed) == HOOK;
     match (slot, e.state()) {
         (Slot::Cancel, HotKeyState::Pressed) => send(KeyEvent::Cancel),
-        (Slot::Action(a), HotKeyState::Pressed) if hold => {
+        (Slot::Action(a), HotKeyState::Pressed) => {
             *HELD.lock().unwrap() = Some((e.id(), a));
             send(KeyEvent::Down(a, Instant::now()));
         }
-        (Slot::Action(a), HotKeyState::Pressed) => send(KeyEvent::Toggle(a, Instant::now())),
-        (Slot::Action(_), HotKeyState::Released) if hold => {
+        (Slot::Action(_), HotKeyState::Released) => {
             let mut held = HELD.lock().unwrap();
             if held.is_some_and(|(id, _)| id == e.id()) {
                 *held = None;
@@ -65,10 +57,8 @@ fn on_event(e: GlobalHotKeyEvent) {
     }
 }
 
-/// Holds the settings panel's capture: true releases every shortcut.
-pub fn set_suspended(on: bool) {
+pub fn suspend(on: bool) {
     SUSPENDED.store(on, Ordering::Relaxed);
-    sync_registered(crate::hotkey::RECORDING.load(Ordering::Relaxed));
 }
 
 fn hotkey_of(c: Combo) -> Option<HotKey> {
@@ -126,36 +116,50 @@ fn hotkey_of(c: Combo) -> Option<HotKey> {
 
 /// Registers the shortcuts the mode and state call for: those that start a
 /// take always, cancel only while recording, none in the `none` mode or while the
-/// panel captures a shortcut.
+/// panel captures a shortcut. Leaves those that stay alone: one registered
+/// again while it is held would miss its release.
 pub fn sync_registered(recording: bool) {
     MANAGER.with(|mgr| {
         let mgr = mgr.borrow();
         let Some(mgr) = mgr.as_ref() else { return };
-        REGISTERED.with(|reg| {
-            let mut reg = reg.borrow_mut();
-            let _ = mgr.unregister_all(&reg);
-            reg.clear();
-            let mut slots = SLOTS.lock().unwrap();
-            slots.clear();
-            if MODE.load(Ordering::Relaxed) == NONE || SUSPENDED.load(Ordering::Relaxed) {
-                return;
-            }
+        let mut wanted = Vec::new();
+        if MODE.load(Ordering::Relaxed) != NONE && !SUSPENDED.load(Ordering::Relaxed) && !watched_instead() {
             let b = BINDINGS.read().unwrap();
-            let mut wanted: Vec<_> = b.takes().map(|(c, a)| (c, Slot::Action(a))).collect();
+            wanted.extend(b.takes().map(|(c, a)| (c, Slot::Action(a))));
             if recording {
                 wanted.push((b.cancel, Slot::Cancel));
             }
-            for (c, slot) in wanted {
-                // An empty or disabled shortcut has no key.
-                let Some(hk) = hotkey_of(c) else { continue };
+        }
+        // An empty or disabled shortcut has no key.
+        let wanted: Vec<(HotKey, Slot)> = wanted.into_iter().filter_map(|(c, slot)| Some((hotkey_of(c)?, slot))).collect();
+        REGISTERED.with(|reg| {
+            let mut reg = reg.borrow_mut();
+            reg.retain(|hk| {
+                let stays = wanted.iter().any(|(w, _)| w.id() == hk.id());
+                if !stays {
+                    let _ = mgr.unregister(*hk);
+                }
+                stays
+            });
+            *SLOTS.lock().unwrap() = wanted.iter().map(|(hk, slot)| (hk.id(), *slot)).collect();
+            for (hk, _) in wanted {
+                if reg.iter().any(|r| r.id() == hk.id()) {
+                    continue;
+                }
                 match mgr.register(hk) {
-                    Ok(()) => {
-                        slots.push((hk.id(), slot));
-                        reg.push(hk);
-                    }
+                    Ok(()) => reg.push(hk),
                     Err(e) => crate::log!("hotkeys: could not register {}: {e} (another app may own it)", hk.into_string()),
                 }
             }
         });
     });
+}
+
+/// On Wayland the watcher has every shortcut. X11 would see them a second
+/// time while one of its programs has the focus.
+fn watched_instead() -> bool {
+    #[cfg(target_os = "linux")]
+    return std::env::var_os("WAYLAND_DISPLAY").is_some() && super::keys::running();
+    #[cfg(not(target_os = "linux"))]
+    false
 }

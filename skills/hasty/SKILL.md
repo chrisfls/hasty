@@ -49,9 +49,9 @@ Keys worth knowing:
 
 | Key | What it does |
 |---|---|
-| `hotkeys.transcribe`, `hotkeys.transcribe_post_process`, `hotkeys.cancel` | Shortcuts such as `ctrl+space`, `win+h`, `f9` |
+| `hotkeys.transcribe`, `hotkeys.transcribe_post_process`, `hotkeys.cancel` | Shortcuts such as `ctrl+space`, `win+h`, `f9`; with the `hook` implementation also `ctrl_right`, `ctrl+win`, `alt_right+space`, `fn` (Mac), `mousex1` |
 | `hotkeys.transcribe_translate`, `engine.translate_model` | A shortcut that pastes English whatever you speak, and its model (empty: the dictation model). Set the model with `hasty models use <id> --translate` |
-| `hotkeys.implementation` | `hook` (hold to talk), `register_hotkey` (toggle only), `none` (drive it with `hasty --toggle-transcription`) |
+| `hotkeys.implementation` | `hook`, `register_hotkey` (the system's hotkeys, plain shortcuts only), `none` (drive it with `hasty --toggle-transcription`) |
 | `audio.microphone` | Part of a name from `hasty mics`; empty is the system default |
 | `audio.output_device` | Where the start and stop sounds play (`hasty speakers`) |
 | `engine.accelerator`, `engine.gpu_device` | `auto`, `gpu` or `cpu`; part of a name from `hasty devices` |
@@ -67,7 +67,7 @@ Keys worth knowing:
 | `transcription.spoken_languages`, `transcription.language_detection` | Limit auto-detect to your languages |
 | `transcription.chinese_script` | `as_transcribed`, `simplified`, `traditional_tw`, `traditional_hk` |
 | `feedback.overlay_style` | `live` shows the words while you speak (streaming models) |
-| `app.show_tray_icon`, `app.language`, `app.theme` | Tray icon, UI language (28, Arabic and Hebrew right to left), panel theme |
+| `app.show_tray_icon`, `app.language`, `app.theme` | Tray icon, UI language (29, Arabic and Hebrew right to left), panel theme |
 | `app.update_checks`, `app.show_whats_new`, `app.experimental` | Daily update check, release notes after an update, experimental settings |
 
 ## Models
@@ -109,8 +109,9 @@ hasty prompt set terse - < prompt.txt      # - reads the text from stdin
 hasty prompt use terse
 ```
 
-`${output}` in a prompt becomes the transcript; a prompt without it gets the
-transcript appended. Write API keys as `%ENV_VAR%` so the key stays out of the
+`${output}` in a prompt becomes the transcript. A prompt without it works only
+with `structured_output` or a command that reads `HASTY_TRANSCRIPT`; anything
+else never sees the transcript. Write API keys as `%ENV_VAR%` so the key stays out of the
 file.
 
 ## History, files, logs

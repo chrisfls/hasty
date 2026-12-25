@@ -3,6 +3,7 @@
 //! (output/win.rs), enigo and Handy's command-line tools on Linux and macOS
 //! (output/unix.rs).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -17,6 +18,8 @@ use win as platform;
 mod unix;
 #[cfg(unix)]
 use unix as platform;
+#[cfg(target_os = "macos")]
+pub mod mac;
 
 pub use platform::target_is_elevated;
 #[cfg(target_os = "linux")]
@@ -112,6 +115,29 @@ fn run_script(script: &str, text: &str) -> Result<(), String> {
     }
 }
 
+/// How many times hasty is sending keys right now.
+static TYPING: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether hasty is sending keys of its own, which start no shortcut.
+pub fn typing() -> bool {
+    TYPING.load(Ordering::Relaxed) > 0
+}
+
+/// Runs `f`, which sends keys: they start no shortcut, and none is kept from
+/// the app they are for.
+fn sending<T>(f: impl FnOnce() -> T) -> T {
+    TYPING.fetch_add(1, Ordering::Relaxed);
+    crate::hotkey::pass_keys();
+    let r = f();
+    // The last keys are still on their way.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(100));
+        TYPING.fetch_sub(1, Ordering::Relaxed);
+        crate::hotkey::pass_keys();
+    });
+    r
+}
+
 /// Puts `text` into the focused app. Err when it could not.
 pub fn deliver(cfg: &Config, text: &str) -> Result<(), String> {
     if text.is_empty() {
@@ -136,7 +162,7 @@ pub fn deliver(cfg: &Config, text: &str) -> Result<(), String> {
             match method {
                 "none" => {}
                 "external_script" => run_script(&o.script, text)?,
-                _ => type_text(text, &o.typing_tool)?,
+                _ => sending(|| type_text(text, &o.typing_tool))?,
             }
             if !keep_clipboard {
                 set_clipboard(text);
@@ -149,13 +175,13 @@ pub fn deliver(cfg: &Config, text: &str) -> Result<(), String> {
                 let submit: Option<Box<dyn Fn() + Send + Sync>> = o.auto_submit.then(|| {
                     Box::new(move || {
                         std::thread::sleep(before);
-                        let _ = submit_key(&key);
+                        let _ = sending(|| submit_key(&key));
                     }) as Box<dyn Fn() + Send + Sync>
                 });
                 let mut pasted = Ok(());
                 let chord = || {
                     std::thread::sleep(before);
-                    pasted = paste_chord(m);
+                    pasted = sending(|| paste_chord(m));
                     pasted.is_ok()
                 };
                 match crate::paste_tx::paste(text, !keep_clipboard, chord, submit) {
@@ -174,7 +200,7 @@ pub fn deliver(cfg: &Config, text: &str) -> Result<(), String> {
             };
             put_clipboard(text)?;
             std::thread::sleep(before);
-            let r = paste_chord(m);
+            let r = sending(|| paste_chord(m));
             if keep_clipboard {
                 // The target app reads the clipboard asynchronously; give it time.
                 std::thread::sleep(after);
@@ -200,7 +226,7 @@ pub fn deliver(cfg: &Config, text: &str) -> Result<(), String> {
     if o.auto_submit && o.paste_method != "none" {
         std::thread::sleep(before);
         // The text is in place, so this is no failed paste.
-        if let Err(e) = submit_key(&o.auto_submit_key) {
+        if let Err(e) = sending(|| submit_key(&o.auto_submit_key)) {
             log!("auto-submit failed: {e}");
         }
     }

@@ -64,6 +64,17 @@ impl App {
         matches!(self.update, Check::Installing { .. })
     }
 
+    /// The update under way, for the panel's process to see it through.
+    pub(super) fn take_install(&mut self) -> Option<(Receiver<Result<(), String>>, PathBuf)> {
+        match std::mem::replace(&mut self.update, Check::Idle) {
+            Check::Installing { done, exe, .. } => Some((done, exe)),
+            other => {
+                self.update = other;
+                None
+            }
+        }
+    }
+
     pub(super) fn pump_update(&mut self, ctx: &egui::Context) {
         match &self.update {
             Check::Running(rx) => match rx.try_recv() {

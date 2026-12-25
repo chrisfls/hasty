@@ -210,19 +210,28 @@ fn serve_take(engine: &mut Engine, cfg: &Config, live_text: bool, rx: &Receiver<
     let live = loaded.is_ok() && engine::chunks(cfg, &info);
     let mut take = Take::default();
     let mut done = 0;
+    // The rest of the take still comes in after a failure, which is told at
+    // its end, when hasty waits for an answer.
+    let mut failed = None;
     loop {
         match input(rx) {
             Input::Audio(a) => pcm.extend(a),
             Input::End => break,
             Input::Cancelled => return Err(CANCELLED.into()),
         }
-        while let Some(cut) = live.then(|| engine::first_cut(&pcm)).flatten() {
+        while let Some(cut) = (live && failed.is_none()).then(|| engine::first_cut(&pcm)).flatten() {
             let rest = pcm.split_off(cut);
             let part = std::mem::replace(&mut pcm, rest);
-            engine.decode(cfg, &mut take, &part)?;
+            if let Err(e) = engine.decode(cfg, &mut take, &part) {
+                failed = Some(e);
+                break;
+            }
             done += part.len();
             send(Event::Decoded(done));
         }
+    }
+    if let Some(e) = failed {
+        return Err(e);
     }
     // A second try, when the first load failed: the take is safe meanwhile.
     loaded.or_else(|_| engine.load(cfg))?;

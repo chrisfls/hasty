@@ -23,6 +23,8 @@ pub struct Entry {
     pub translate: bool,
     /// Name of the audio file it was transcribed from.
     pub file: Option<String>,
+    /// A dictation still being transcribed.
+    pub pending: bool,
 }
 
 fn path() -> PathBuf {
@@ -78,6 +80,7 @@ impl Entry {
             post: meta["post"].as_bool().unwrap_or(false),
             translate: meta["translate"].as_bool().unwrap_or(false),
             file: meta["file"].as_str().map(String::from),
+            pending: meta["pending"].as_bool().unwrap_or(false),
         })
     }
 
@@ -94,6 +97,9 @@ impl Entry {
         }
         if let Some(f) = &self.file {
             meta.insert("file".into(), f.as_str().into());
+        }
+        if self.pending {
+            meta.insert("pending".into(), true.into());
         }
         let meta = if meta.is_empty() { String::new() } else { format!("\t{}", serde_json::Value::Object(meta)) };
         format!("{}\t{}{meta}\n", self.time, escape(&self.text))
@@ -147,6 +153,7 @@ pub fn set_text(time: &str, text: &str, raw: Option<String>) {
         if let Some(x) = e.iter_mut().find(|x| x.time == time) {
             x.text = text.to_string();
             x.raw = raw;
+            x.pending = false;
         }
     });
 }
@@ -170,6 +177,9 @@ pub fn retry(cfg: &Config, e: &Entry, on: &mut dyn FnMut(u8)) -> Result<(String,
         }
     });
     let text = out.map_err(|e| e.to_string())?.text;
+    if text.trim().is_empty() {
+        return Err("no speech found in the recording".into());
+    }
     if e.file.is_some() && cfg.history.keep_recordings == "never" {
         remove_wav(&e.time);
     }
@@ -231,16 +241,40 @@ fn remove_wav(time: &str) {
 }
 
 /// Adds a recorded dictation before its transcript is known, when recordings
-/// are kept, and returns the time that names it. An entry left without text
-/// is one whose transcription failed; its recording can be retried.
+/// are kept, and returns the time that names it. `finish` gives it its text
+/// and `give_up` leaves it without one, to be retried; only then do older
+/// entries make room for it, as the take may still be cancelled.
 pub fn begin(h: &History, pcm: &[f32], action: Action) -> Option<String> {
     if off(h) || h.keep_recordings == "never" || pcm.is_empty() {
         return None;
     }
     let time = free_time();
     save_wav(&time, pcm);
-    add(h, dictation(&time, "", None, action));
+    edit(|e| e.insert(0, Entry { pending: true, ..dictation(&time, "", None, action) }));
     Some(time)
+}
+
+/// Leaves the dictation begun as `time` without a text.
+pub fn give_up(h: &History, time: &str) {
+    end(h, time, |_| {});
+}
+
+/// Changes the dictation begun as `time` with `f` and makes room for it.
+fn end(h: &History, time: &str, f: impl FnOnce(&mut Entry)) {
+    edit(|e| {
+        if let Some(x) = e.iter_mut().find(|x| x.time == time) {
+            f(x);
+            x.pending = false;
+        }
+        make_room(h, e, time);
+    });
+}
+
+/// Marks what a crash left pending as not transcribed.
+pub fn settle() {
+    if entries().iter().any(|e| e.pending) {
+        edit(|e| e.iter_mut().for_each(|x| x.pending = false));
+    }
 }
 
 /// The time names an entry, so no two may share a second.
@@ -259,11 +293,9 @@ fn free_time() -> String {
 /// made from when post-processing changed it. Adds one when none was begun.
 pub fn finish(h: &History, time: Option<&str>, text: &str, raw: Option<&String>, action: Action) {
     match time {
-        Some(time) => edit(|e| {
-            if let Some(x) = e.iter_mut().find(|x| x.time == time) {
-                x.text = text.to_string();
-                x.raw = raw.cloned();
-            }
+        Some(time) => end(h, time, |x| {
+            x.text = text.to_string();
+            x.raw = raw.cloned();
         }),
         None if !off(h) => add(h, dictation(&crate::util::now_string(), text, raw, action)),
         None => {}
@@ -277,7 +309,7 @@ fn dictation(time: &str, text: &str, raw: Option<&String>, action: Action) -> En
         raw: raw.cloned(),
         post: action == Action::PostProcess,
         translate: action == Action::Translate,
-        file: None,
+        ..Default::default()
     }
 }
 
@@ -298,10 +330,14 @@ fn add(h: &History, new: Entry) {
     let now = new.time.clone();
     edit(|e| {
         e.insert(0, new);
-        for x in prune(h, e, &starred(), &now) {
-            remove_wav(&x.time);
-        }
+        make_room(h, e, &now);
     });
+}
+
+fn make_room(h: &History, e: &mut Vec<Entry>, now: &str) {
+    for x in prune(h, e, &starred(), now) {
+        remove_wav(&x.time);
+    }
 }
 
 /// How many dictations to keep: `history.limit`, except when recordings go
@@ -406,7 +442,7 @@ mod tests {
 
     #[test]
     fn lines_round_trip() {
-        let e = Entry { time: "t".into(), text: "a\tb\n\\c {}".into(), raw: Some("a\tb".into()), post: true, translate: true, file: Some("x \"y\".m4a".into()) };
+        let e = Entry { time: "t".into(), text: "a\tb\n\\c {}".into(), raw: Some("a\tb".into()), post: true, translate: true, file: Some("x \"y\".m4a".into()), pending: true };
         assert_eq!(Entry::parse(e.line().trim_end_matches('\n')), Some(e));
         // Written by 0.2.0, which kept tabs as they were.
         assert_eq!(Entry::parse("t\ta\tb").unwrap().text, "a\tb");

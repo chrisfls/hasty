@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -116,11 +116,15 @@ impl Job {
     }
 }
 
+/// The file being read. Whoever sets the flag first has it: the thread that
+/// reads it, to make an entry, or `take_reads`, to leave it for later.
+type Reading = (Arc<AtomicBool>, Receiver<Result<String, String>>);
+
 /// The page's own state.
 #[derive(Default)]
 pub(super) struct HistoryView {
     reads: VecDeque<FileRead>,
-    reading: Option<Receiver<Result<String, String>>>,
+    reading: Option<Reading>,
     pub(super) waiting: VecDeque<String>,
     pub(super) job: Option<Job>,
     /// The recording being played, and the entry it belongs to.
@@ -133,12 +137,22 @@ pub(super) struct HistoryView {
     /// Entries that show the transcript post-processing was given.
     raw: HashSet<String>,
     shown: usize,
+    /// hasty itself runs, so a pending entry will get its text.
+    alive: bool,
 }
 
 impl HistoryView {
-    /// The files not read yet.
+    /// The files not read yet. One that just became an entry waits with the
+    /// others for its transcription.
     pub(super) fn take_reads(&mut self) -> Vec<PathBuf> {
-        self.reading = None;
+        if let Some((taken, rx)) = self.reading.take() {
+            if taken.swap(true, Relaxed) {
+                if let Some(i) = self.reads.iter().position(|r| r.failed.is_none()) {
+                    self.reads.remove(i);
+                }
+                self.waiting.extend(rx.recv().ok().and_then(Result::ok));
+            }
+        }
         self.reads.drain(..).filter(|r| r.failed.is_none()).map(|r| r.path).collect()
     }
 
@@ -199,7 +213,7 @@ impl App {
                 Err(_) => self.picker_rx = None,
             }
         }
-        if let Some(r) = self.hist.reading.as_ref().and_then(|rx| ended(rx.try_recv())) {
+        if let Some(r) = self.hist.reading.as_ref().and_then(|(_, rx)| ended(rx.try_recv())) {
             self.hist.reading = None;
             if let Some(i) = self.hist.reads.iter().position(|r| r.failed.is_none()) {
                 match r {
@@ -215,17 +229,25 @@ impl App {
         if self.hist.reading.is_none() {
             if let Some(path) = self.hist.reads.iter().find(|r| r.failed.is_none()).map(|r| r.path.clone()) {
                 let keep = self.cfg.history.clone();
-                self.hist.reading = Some(spawn(move || {
+                let taken = Arc::new(AtomicBool::new(false));
+                let its = taken.clone();
+                let rx = spawn(move || {
                     let pcm = decode::read(&path)?;
                     if pcm.is_empty() {
                         return Err("no audio in it".into()); // no-tr
                     }
+                    if its.swap(true, Relaxed) {
+                        return Err("left for later".into()); // no-tr
+                    }
                     Ok(history::begin_file(&keep, &pcm, &file_name(&path)))
-                }));
+                });
+                self.hist.reading = Some((taken, rx));
             }
         }
         if let Some(r) = self.hist.job.as_ref().and_then(|j| ended(j.done.try_recv())) {
             let job = self.hist.job.take().unwrap();
+            // Its recording may be gone, when none are kept.
+            self.hist.lengths.remove(&job.time);
             if let (Err(e), false) = (r, job.cancelled) {
                 self.error = trf("Transcription failed: {{error}}", &[("error", &e)]);
             }
@@ -244,7 +266,8 @@ impl App {
         }
     }
 
-    fn reload_history(&mut self) {
+    pub(super) fn reload_history(&mut self) {
+        self.hist.alive = crate::ipc::running();
         self.history = history::entries();
         self.starred = history::starred();
     }
@@ -262,19 +285,13 @@ impl App {
             }
             if !self.history.is_empty() {
                 ui.with_layout(ui::trail(Align::Center), |ui| {
-                    if self.confirm_delete.as_deref() == Some("\u{0}history") {
-                        if ui.add(egui::Button::new(RichText::new(tr("Clear")).color(Color32::WHITE)).fill(ui::DANGER_FILL)).clicked() {
-                            self.hist.player = None;
-                            history::clear();
-                            self.reload_history();
-                            self.confirm_delete = None;
-                        }
-                        if ui.button(tr("Cancel")).clicked() {
-                            self.confirm_delete = None;
-                        }
+                    if ui::confirmed(ui, &mut self.confirm_delete, "\u{0}history", "Clear") {
+                        self.hist.player = None;
+                        history::clear();
+                        self.reload_history();
+                    }
+                    if self.confirm_delete.is_some() {
                         ui.label(RichText::new(tr("Delete every entry except saved ones?")).small().color(ui::ink(ui, DANGER)));
-                    } else if ui::danger_button(ui, "Clear") {
-                        self.confirm_delete = Some("\u{0}history".into());
                     }
                 });
             }
@@ -426,7 +443,9 @@ impl App {
         let view = &mut self.hist;
         let secs = *view.lengths.entry(time.clone()).or_insert_with(|| history::recording(time).and_then(|r| wav_secs(&r)));
         let running = view.job.as_ref().filter(|j| j.time == *time);
-        let status = running.map(Job::status).or_else(|| view.waiting.contains(time).then(|| tr("Waiting to transcribe")));
+        // hasty is at it, not this panel.
+        let pending = e.pending && view.alive && running.is_none();
+        let status = running.map(Job::status).or_else(|| view.waiting.contains(time).then(|| tr("Waiting to transcribe"))).or_else(|| pending.then(|| tr("Transcribing...")));
         let has_text = !e.text.trim().is_empty();
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -434,10 +453,11 @@ impl App {
             ui.label(RichText::new(friendly_time(time)).medium());
             ui.with_layout(ui::trail(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                if ui::icon_button(ui, icons::TRASH, tr("Delete entry")).clicked() {
+                if ui::icon_button_if(ui, !pending, icons::TRASH, tr("Delete entry")).clicked() {
                     act = Some(Act::Delete);
                 }
-                if status.is_some() {
+                if pending {
+                } else if status.is_some() {
                     if ui::icon_button(ui, icons::CLOSE, tr("Cancel transcription")).clicked() {
                         act = Some(Act::Cancel);
                     }

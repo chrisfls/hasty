@@ -3,6 +3,7 @@
 //! order. The next take can start while the last one is still transcribed.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -35,6 +36,9 @@ const FEED_EVERY: Duration = Duration::from_millis(100);
 const BOUNCE: Duration = Duration::from_millis(30);
 /// A take with no words shorter than this was an accidental press.
 const WORTH_KEEPING: usize = SAMPLE_RATE;
+
+/// How long quitting waits for the text under way.
+pub const LAST_PASTE: Duration = Duration::from_secs(3);
 
 pub fn stop(tx: &Sender<Msg>) {
     STOP.store(true, Ordering::SeqCst);
@@ -197,7 +201,7 @@ fn show(cfg: &Config, state: State) {
 pub fn run(mut cfg: Config, tx: Sender<Msg>, rx: Receiver<Msg>) {
     let (work, jobs) = mpsc::channel::<Work>();
     let first = cfg.clone();
-    std::thread::Builder::new().name("transcriber".into()).spawn(move || transcriber(first, jobs, tx)).unwrap();
+    let transcriber = std::thread::Builder::new().name("transcriber".into()).spawn(move || transcriber(first, jobs, tx)).unwrap();
     let mut active: Option<Active> = None;
     let mut rec: Option<Recording> = None;
     let mut bounce = Bounce::default();
@@ -210,6 +214,22 @@ pub fn run(mut cfg: Config, tx: Sender<Msg>, rx: Receiver<Msg>) {
     let mut n = 0;
     loop {
         if stopping() {
+            // The take goes to the history, to be transcribed another time.
+            if let Some(mut r) = rec {
+                WAITING.fetch_add(1, Ordering::SeqCst);
+                if let Some(m) = &mic {
+                    feed(&mut r, m, true);
+                }
+                if r.cfg.audio.mute_while_recording {
+                    mute::restore();
+                }
+                let _ = r.audio.send(Audio::End);
+            }
+            drop(work);
+            let t = Instant::now();
+            while !transcriber.is_finished() && t.elapsed() < LAST_PASTE {
+                std::thread::sleep(Duration::from_millis(20));
+            }
             return;
         }
         let mut wait = if active.is_some() { FEED_EVERY } else { Duration::from_secs(5) };
@@ -530,21 +550,34 @@ fn take(job: &Job, engine: &mut Remote, back: &Sender<Msg>, recorded: &mut bool)
     // loses it.
     let entry = history::begin(&cfg.history, &pcm, job.action);
     let discard = || entry.iter().for_each(|e| history::delete(e));
-    let result = engine.finish(cfg, &pcm, &gone, &mut |e| {
-        if matches!(e, Event::Loaded(_)) {
+    // Left without text, for you to retry.
+    let keep = || entry.iter().for_each(|e| history::give_up(&cfg.history, e));
+    if stopping() {
+        return keep();
+    }
+    let refused = Cell::new(false);
+    let result = engine.finish(cfg, &pcm, &|| gone() || refused.get(), &mut |e| {
+        if let Event::Loaded(i) = e {
+            refused.set(job.action == Action::Translate && !i.translate);
             show(cfg, State::Transcribing);
         }
     });
+    if refused.get() {
+        notice(cfg, "This Model Can't Translate");
+        return discard();
+    }
     let raw = match result {
         Ok(Output { text, .. }) => text,
         Err(Error::Cancelled) => return discard(),
         // Both stay in the history, to be retried.
         Err(Error::Load(e)) => {
             log!("{e}");
+            keep();
             return notice(cfg, "Failed to Load Model");
         }
         Err(Error::Run(e)) => {
             log!("transcription failed: {e}");
+            keep();
             return notice(cfg, "Transcription Failed");
         }
     };
@@ -556,10 +589,7 @@ fn take(job: &Job, engine: &mut Remote, back: &Sender<Msg>, recorded: &mut bool)
         if silent {
             notice(cfg, "Microphone Is Silent");
         }
-        if silent || pcm.len() < WORTH_KEEPING {
-            discard();
-        }
-        return;
+        return if silent || pcm.len() < WORTH_KEEPING { discard() } else { keep() };
     }
     let mut out = raw.clone();
     let mut unprocessed = false;

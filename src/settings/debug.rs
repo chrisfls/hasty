@@ -3,7 +3,7 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, vec2, Align, Color32, RichText};
+use eframe::egui::{self, vec2, Align, RichText};
 
 use super::general::device_combo;
 use super::icons;
@@ -104,7 +104,7 @@ impl App {
     }
 
     fn debug_card(&mut self, ui: &mut egui::Ui) {
-        let mics = self.mics.clone();
+        let mics = &mut self.mics;
         let def = Config::default();
         let ms = |v: f64| format!("{v:.0} ms"); // no-tr
         let mut open_welcome = None;
@@ -200,7 +200,7 @@ impl App {
             // Only a Mac laptop has a lid whose state hasty can tell.
             if !a.clamshell_microphone.is_empty() || crate::audio::is_laptop() {
                 ui::row(ui, "Clamshell Microphone", "Microphone to use when laptop lid is closed", |ui| {
-                    device_combo(ui, "clamshell", &mut a.clamshell_microphone, &mics);
+                    device_combo(ui, "clamshell", &mut a.clamshell_microphone, mics, crate::audio::input_devices);
                 });
             }
         });
@@ -299,17 +299,10 @@ impl App {
                 }
             });
             ui::row(ui, "Reset All Settings", "Puts every setting back to its default. History and models stay.", |ui| {
-                if self.confirm_delete.as_deref() == Some("\u{0}reset") {
-                    if ui.add(egui::Button::new(RichText::new(tr("Reset")).color(Color32::WHITE)).fill(ui::DANGER_FILL)).clicked() {
-                        reset = true;
-                    }
-                    if ui.button(tr("Cancel")).clicked() {
-                        self.confirm_delete = None;
-                    }
-                } else if ui::danger_button(ui, "Reset") {
-                    self.confirm_delete = Some("\u{0}reset".into());
-                }
+                reset = ui::confirmed(ui, &mut self.confirm_delete, "\u{0}reset", "Reset");
             });
+            ui::note(ui, "The old ones, with your prompts and API keys, are kept in config.toml.bak.");
+            ui.add_space(8.0);
         });
         if fetch {
             let (tx, rx) = std::sync::mpsc::channel();
@@ -325,11 +318,17 @@ impl App {
             self.clear_catalog_caches();
         }
         if reset {
-            let onboarded = self.cfg.app.onboarded;
-            self.cfg = Config::default();
-            self.cfg.app.onboarded = onboarded;
-            self.confirm_delete = None;
-            self.sync_buffers();
+            let (onboarded, history) = (self.cfg.app.onboarded, self.cfg.history.clone());
+            match self.start_over() {
+                Ok(()) => {
+                    self.cfg = self.saved.clone();
+                    self.cfg.app.onboarded = onboarded;
+                    // A smaller limit would delete entries.
+                    self.cfg.history = history;
+                    self.sync_buffers();
+                }
+                Err(e) => self.error = trf("Cannot save: {{error}}", &[("error", &e)]),
+            }
         }
     }
 
@@ -347,9 +346,6 @@ impl App {
                 if r.response.clicked() || r.inner.is_some() {
                     let ctx = ui.ctx().clone();
                     self.load_fonts(&ctx, true);
-                }
-                if self.cfg.app.language != cur {
-                    i18n::init(&self.cfg.app.language);
                 }
             });
             ui::row(ui, "Application Theme", "Choose whether hasty follows your system theme or stays light or dark", |ui| {

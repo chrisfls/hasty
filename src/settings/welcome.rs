@@ -34,8 +34,6 @@ pub(super) struct Welcome {
     pub step: usize,
     pub preview: bool,
     pub from: Page,
-    /// The config before a preview, put back when it ends.
-    pub backup: Option<crate::config::Config>,
     /// The system withheld a permission when the welcome opened.
     pub ask: bool,
     pub model: String,
@@ -45,12 +43,11 @@ pub(super) struct Welcome {
 }
 
 impl Welcome {
-    pub fn new(preview: bool, from: Page, cfg: &crate::config::Config) -> Self {
+    pub fn new(preview: bool, from: Page) -> Self {
         Welcome {
             step: 0,
             preview,
             from,
-            backup: preview.then(|| cfg.clone()),
             ask: !(util::microphone_allowed() && util::accessibility_allowed()),
             model: String::new(),
             show_all: false,
@@ -89,6 +86,8 @@ fn plain(s: &str, keys: &str) -> String {
 impl App {
     /// Previews one screen, or runs the whole welcome for real.
     pub(super) fn open_welcome(&mut self, preview: Option<Step>) {
+        // A preview goes back to what is on the disk.
+        self.save();
         let from = if self.page == Page::Welcome { Page::General } else { self.page };
         self.start_welcome(preview.is_some(), from);
         if let (Some(step), Some(w)) = (preview, &mut self.welcome) {
@@ -96,13 +95,11 @@ impl App {
             w.step = w.steps().iter().position(|s| *s == step).unwrap_or(0);
         }
         self.page = Page::Welcome;
-        self.capturing = None;
     }
 
-    /// Starts the welcome. The backup comes first, so a preview restores the
-    /// languages suggested here.
+    /// Starts the welcome.
     pub(super) fn start_welcome(&mut self, preview: bool, from: Page) {
-        self.welcome = Some(Welcome::new(preview, from, &self.cfg));
+        self.welcome = Some(Welcome::new(preview, from));
         // Start from the system's languages, as Handy does.
         let t = &mut self.cfg.transcription;
         if t.spoken_languages.is_empty() {
@@ -120,8 +117,8 @@ impl App {
     /// Ends the welcome; a real run marks the app onboarded.
     fn close_welcome(&mut self) {
         let Some(w) = self.welcome.take() else { return };
-        if let Some(cfg) = w.backup {
-            self.cfg = cfg;
+        if w.preview {
+            self.cfg = self.saved.clone();
             self.sync_buffers();
         } else {
             self.cfg.app.onboarded = true;
@@ -149,6 +146,7 @@ impl App {
         };
         let step = steps[step_i];
         let pl = ui::p(ui);
+        let mut exit = false;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let w = (ui.available_width() - 48.0).min(W);
             let pad = ((ui.available_width() - w) / 2.0).max(24.0);
@@ -170,6 +168,7 @@ impl App {
                         ui.label(RichText::new(trf("Step {{step}} of {{count}}", &[("step", &n), ("count", &count)])).small().color(pl.weak));
                         if self.welcome_previewing() {
                             ui.with_layout(ui::trail(Align::Center), |ui| {
+                                exit = ui.button(tr("Exit Preview")).clicked();
                                 ui::chip(ui, "Preview", ACCENT).on_hover_text(tr("Nothing you choose here is saved"));
                             });
                         }
@@ -188,6 +187,9 @@ impl App {
                 });
             });
         });
+        if exit {
+            self.close_welcome();
+        }
     }
 
     fn heading(ui: &mut egui::Ui, title: &str, sub: &str) {
@@ -265,26 +267,18 @@ impl App {
                 });
             });
         }
-        let mut lang_changed = false;
         ui::card(ui, "", |ui| {
             let shown = i18n::native_name(&self.cfg.app.language).to_string();
             let desc = plain(&trf("Menus in <b>{{language}}</b>", &[("language", &shown)]), "");
             ui::row(ui, "App language", desc, |ui| {
-                let before = self.cfg.app.language.clone();
                 let r = ui::combo("welcome-app-lang").selected_text(&shown).width(ui::CTRL_W).height(360.0).show_ui(ui, |ui| {
                     for c in i18n::CODES {
                         ui.selectable_value(&mut self.cfg.app.language, c.to_string(), i18n::native_name(c));
                     }
                 });
                 ui::named(&r.response, &shown);
-                lang_changed = before != self.cfg.app.language;
             });
         });
-        if lang_changed {
-            i18n::init(&self.cfg.app.language);
-            let ctx = ui.ctx().clone();
-            self.load_fonts(&ctx, false);
-        }
         if spoken.is_empty() {
             return Err(tr("Pick at least one language"));
         }
@@ -298,6 +292,8 @@ impl App {
         } else {
             Self::heading(ui, &tr("One permission, then you're set"), &tr("Windows asks before any app can listen."));
         }
+        // A preview shows it and asks for nothing.
+        let real = !self.welcome_previewing();
         let (mic, keys) = (util::microphone_allowed(), util::accessibility_allowed());
         let state = |ui: &mut egui::Ui, allowed: bool, asks: bool| {
             if allowed {
@@ -311,13 +307,13 @@ impl App {
         };
         ui::card(ui, "", |ui| {
             ui::row(ui, "Microphone", "So hasty can hear you. Audio is turned into text on this computer and never uploaded.", |ui| {
-                if state(ui, mic, util::microphone_can_ask()) {
+                if state(ui, mic, util::microphone_can_ask()) && real {
                     util::ask_microphone();
                 }
             });
             if mac {
                 ui::row(ui, "Accessibility", "So your shortcut works in every app, and hasty can type the text where your cursor is.", |ui| {
-                    if state(ui, keys, true) {
+                    if state(ui, keys, true) && real {
                         util::ask_accessibility();
                     }
                 });
@@ -329,6 +325,7 @@ impl App {
         });
         ui.ctx().request_repaint_after(Duration::from_secs(1));
         match (mic, keys) {
+            _ if !real => Ok(()),
             (true, true) => Ok(()),
             (false, true) => Err(tr("Allow the microphone to continue")),
             _ => Err(tr("Allow both to continue")),
@@ -407,6 +404,8 @@ impl App {
             return;
         }
         let Some(e) = self.catalog.iter().find(|e| e.id == w.model).cloned() else { return };
+        // An earlier choice still downloading is not to win when it is done.
+        self.use_after.clear();
         if e.installed() {
             self.cfg.engine.model = e.config_value();
         } else {
@@ -593,5 +592,8 @@ fn model_card(ui: &mut egui::Ui, e: &catalog::Entry, line: &str, selected: bool,
             });
         });
     ui.add_space(8.0);
-    r.response.interact(egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    let r = r.response.interact(egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui::focus_ring(ui, &r, r.rect, 10.0);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, &e.name));
+    r.clicked()
 }
