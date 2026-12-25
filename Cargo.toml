@@ -33,6 +33,8 @@ ferrous-opencc = "0.2.3"
 # Shortcuts that cannot be registered with the system: a modifier alone, one
 # side only, `fn`, mouse buttons. It is what Handy uses.
 handy-keys = "0.3.5"
+# The system's SQLite, to read the history of Handy. Already in the tree.
+libloading = "0.8"
 
 # Speech-to-text engine (ggml). On Windows it links the prebuilt DLLs in
 # vendor/transcribe (see build.rs and .cargo/config.toml), so no cmake, no

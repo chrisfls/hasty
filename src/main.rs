@@ -9,6 +9,7 @@ mod config;
 mod custom_words;
 mod decode;
 mod engine;
+mod from_handy;
 mod history;
 mod hotkey;
 mod i18n;

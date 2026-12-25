@@ -182,6 +182,10 @@ struct App {
     logs: Option<LogView>,
     kb_ran: bool,
     catalog_rx: Option<Receiver<Result<bool, String>>>,
+    /// Handy's data, when it is here, and how its import goes.
+    handy: Option<PathBuf>,
+    handy_rx: Option<Receiver<Result<crate::from_handy::Done, String>>>,
+    handy_done: Option<Result<crate::from_handy::Done, String>>,
     catalog_msg: String,
     update: Check,
     /// The program to open the panel with again, once an update replaced it.
@@ -277,6 +281,9 @@ impl App {
             logs: None,
             kb_ran: false,
             catalog_rx: None,
+            handy: crate::from_handy::dir(),
+            handy_rx: None,
+            handy_done: None,
             catalog_msg: String::new(),
             update: Check::Idle,
             relaunch: None,

@@ -400,15 +400,35 @@ impl Config {
         crate::util::write_whole(&path, &doc.to_string()).map_err(|e| e.to_string())
     }
 
-    /// Writes the default file. Returns where the old one is.
-    pub fn start_over() -> Result<PathBuf, String> {
+    /// Copies the file, and returns where to.
+    pub fn back_up() -> Result<PathBuf, String> {
         let path = Self::path();
         let backup = path.with_extension("toml.bak");
         if path.exists() {
             std::fs::copy(&path, &backup).map_err(|e| format!("{}: {e}", backup.display()))?;
         }
-        crate::util::write_whole(&path, &default_config()).map_err(|e| e.to_string())?;
         Ok(backup)
+    }
+
+    /// Writes the default file. Returns where the old one is.
+    pub fn start_over() -> Result<PathBuf, String> {
+        let backup = Self::back_up()?;
+        crate::util::write_whole(&Self::path(), &default_config()).map_err(|e| e.to_string())?;
+        Ok(backup)
+    }
+
+    /// These settings with `v` at "section.key", or as they are when it does
+    /// not fit there.
+    pub fn with(self, path: &str, v: &serde_json::Value) -> Config {
+        let set = || {
+            let v = toml::Value::try_from(v).ok()?;
+            check_choice(path, &v).ok()?;
+            let (section, key) = path.split_once('.')?;
+            let mut t = toml::Value::try_from(&self).ok()?;
+            *t.get_mut(section)?.get_mut(key)? = v;
+            t.try_into().ok()
+        };
+        set().unwrap_or(self)
     }
 
     /// Replaces a file that cannot be read with what could be read of it.
@@ -467,21 +487,15 @@ pub fn model_file(m: &str) -> PathBuf {
     }
     // "owner/repo/file.gguf" resolves in the Hugging Face cache, where
     // Handy already downloaded it.
-    let parts: Vec<&str> = m.splitn(3, '/').collect();
-    if parts.len() == 3 {
-        let repo = hf_hub()
-            .join(format!("models--{}--{}", parts[0], parts[1]))
-            .join("snapshots");
-        if let Ok(rd) = std::fs::read_dir(&repo) {
-            for snap in rd.flatten() {
-                let f = snap.path().join(parts[2]);
-                if f.exists() {
-                    return f;
-                }
-            }
-        }
-    }
-    models_dir().join(m)
+    in_hub(&hf_hub(), m).unwrap_or_else(|| models_dir().join(m))
+}
+
+/// The file of "owner/repo/file.gguf" in the Hugging Face cache at `hub`.
+pub fn in_hub(hub: &std::path::Path, m: &str) -> Option<PathBuf> {
+    let mut parts = m.splitn(3, '/');
+    let (owner, repo, file) = (parts.next()?, parts.next()?, parts.next()?);
+    let snaps = std::fs::read_dir(hub.join(format!("models--{owner}--{repo}")).join("snapshots")).ok()?;
+    snaps.flatten().map(|s| s.path().join(file)).find(|f| f.exists())
 }
 
 pub fn home() -> PathBuf {
