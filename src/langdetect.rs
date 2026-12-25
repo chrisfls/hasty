@@ -240,12 +240,32 @@ pub fn status(intent: &str, preferred: &[String], m: &ModelLanguages, always: bo
 
 const MIN_SPEECH_SAMPLES: usize = 16_000 / 2;
 const UNSURE_RATIO: f32 = 1.5;
+/// The chance, among all the languages the detector knows, from which its pick
+/// is no guess.
+const SURE: f32 = 0.5;
+
+/// The language of a take the detector only guessed, from its guess and what
+/// the model heard. Both take short or unclear speech for English, and speech
+/// transcribed as a wrong language comes out translated into it, so English
+/// needs both. A language the user doesn't speak never wins.
+pub fn settle(guess: &str, heard: Option<&str>, languages: &[String]) -> String {
+    let Some(heard) = heard.filter(|h| base(h) != "en") else { return guess.to_string() };
+    let mut others = languages.iter().filter(|l| base(l) != "en");
+    match (supported_code(heard, languages), others.next(), others.next()) {
+        (Some(h), ..) => h.clone(),
+        // Not English for the model either, which leaves the only other one.
+        (None, Some(only), None) => only.clone(),
+        _ => guess.to_string(),
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Decision {
     /// None: let the model detect.
     pub language: Option<String>,
     pub source: Source,
+    /// The detector heard mostly some other language, so `language` is a guess.
+    pub guess: bool,
 }
 
 pub enum IdentifyError {
@@ -266,8 +286,8 @@ impl Plan {
         identify: impl FnOnce(&[f32], &[String]) -> Result<(Vec<(String, f32)>, f32), IdentifyError>,
     ) -> Decision {
         let (languages, allowed, fallback) = match self {
-            Plan::Fixed { language, source } => return Decision { language: Some(language.clone()), source: *source },
-            Plan::Native => return Decision { language: None, source: Source::Model },
+            Plan::Fixed { language, source } => return Decision { language: Some(language.clone()), source: *source, guess: false },
+            Plan::Native => return Decision { language: None, source: Source::Model, guess: false },
             Plan::Detect { languages, allowed, fallback } => (languages, allowed, *fallback),
         };
         let fb = Decision {
@@ -276,6 +296,7 @@ impl Plan {
                 Fallback::Native => None,
             },
             source: Source::Fallback,
+            guess: false,
         };
         let as_what = match &fb.language {
             Some(l) => format!("transcribing as {l}, the first preferred language"),
@@ -319,8 +340,9 @@ impl Plan {
             mass * 100.0,
             t.elapsed().as_millis()
         );
+        let guess = !top.is_some_and(|(_, p)| p * mass >= SURE);
         match language {
-            Some(l) => Decision { language: Some(l), source: Source::Detected },
+            Some(l) => Decision { language: Some(l), source: Source::Detected, guess },
             None => {
                 log!("language detection returned no usable language; {as_what}");
                 fb
@@ -394,10 +416,30 @@ mod tests {
         let p = Plan::Detect { languages: codes("he en"), allowed: codes("iw en"), fallback: Fallback::FirstLanguage };
         let speech = vec![0.0f32; 16_000];
         let d = p.decide(Some(&speech), |_, _| Ok((vec![("iw".into(), 0.9), ("en".into(), 0.1)], 0.8)));
-        assert_eq!(d, Decision { language: Some("he".into()), source: Source::Detected });
+        assert_eq!(d, Decision { language: Some("he".into()), source: Source::Detected, guess: false });
         let d = p.decide(Some(&speech[..100]), |_, _| unreachable!());
-        assert_eq!(d, Decision { language: Some("he".into()), source: Source::Fallback });
+        assert_eq!(d, Decision { language: Some("he".into()), source: Source::Fallback, guess: false });
         let d = p.decide(None, |_, _| unreachable!());
         assert_eq!(d.source, Source::Fallback);
+    }
+
+    #[test]
+    fn english_needs_the_detector_and_the_model() {
+        let p = Plan::Detect { languages: codes("en pt"), allowed: codes("en pt"), fallback: Fallback::Native };
+        let speech = vec![0.0f32; 16_000];
+        let guess = |en: f32, mass: f32| p.decide(Some(&speech), |_, _| Ok((vec![("en".into(), en), ("pt".into(), 1.0 - en)], mass))).guess;
+        // Portuguese that came out in English, then real English.
+        assert!(guess(0.985, 0.05));
+        assert!(guess(0.833, 0.514));
+        assert!(!guess(0.844, 0.91));
+        let l = codes("en pt es");
+        assert_eq!(settle("en", Some("pt"), &l), "pt");
+        assert_eq!(settle("en", Some("en"), &l), "en");
+        assert_eq!(settle("pt", Some("en"), &l), "pt");
+        assert_eq!(settle("pt", Some("es"), &l), "es");
+        assert_eq!(settle("pt", Some("gl"), &l), "pt");
+        assert_eq!(settle("en", None, &l), "en");
+        assert_eq!(settle("en", Some("gl"), &l), "en");
+        assert_eq!(settle("en", Some("gl"), &codes("en pt")), "pt");
     }
 }

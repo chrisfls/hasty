@@ -80,6 +80,10 @@ pub fn log_line(msg: &str) {
     if cfg!(debug_assertions) {
         eprint!("{line}");
     }
+    // The tests must not write to the log of an installed hasty.
+    if cfg!(test) {
+        return;
+    }
     let path = log_path();
     // Keep the log small: start over past 256 KB.
     if std::fs::metadata(&path).map(|m| m.len() > 256 * 1024).unwrap_or(false) {
