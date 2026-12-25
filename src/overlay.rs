@@ -73,7 +73,7 @@ pub fn set_position(bottom: bool) {
     BOTTOM.store(bottom as u8, Ordering::Relaxed);
 }
 
-pub(crate) fn state() -> State {
+pub fn state() -> State {
     match STATE.load(Ordering::Relaxed) {
         1 => State::Recording,
         2 => State::Transcribing,

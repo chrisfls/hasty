@@ -19,7 +19,10 @@ impl App {
     pub(super) fn page_debug(&mut self, ui: &mut egui::Ui) {
         self.logs_card(ui);
         self.debug_card(ui);
-        self.diagnostic_card(ui);
+        // Windows only: the other systems register shortcuts, with no hook to check.
+        if cfg!(windows) {
+            self.diagnostic_card(ui);
+        }
         self.files_card(ui);
     }
 
@@ -206,7 +209,7 @@ impl App {
                 |ui| ui::number(ui, &mut a.extra_buffer_ms, 0..=3000, "ms"), // no-tr
             );
             ui::row(ui, "Language Detection Audio", "Seconds of speech the language detector hears. Longer is more accurate but slower.", |ui| {
-                ui::number(ui, &mut t.language_detection_window_secs, 1..=30, "s"); // no-tr
+                ui::number(ui, &mut t.language_detection_window_secs, 2..=30, "s"); // no-tr
             });
         });
         if let Some(preview) = open_welcome {

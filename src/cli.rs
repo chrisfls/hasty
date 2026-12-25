@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use crate::config::{self, Config, Prompt, Provider};
-use crate::{audio, catalog, decode, engine, history, ipc, postprocess, text, update, util};
+use crate::{audio, catalog, decode, engine, history, ipc, postprocess, update, util};
 
 pub const SKILL: &str = include_str!("../skills/hasty/SKILL.md");
 
@@ -298,7 +298,7 @@ fn transcribe(a: &Args, file: &Path, handy_format: bool) -> Result<i32, String> 
         out = eng.run(&cfg, &pcm)?;
         times.push(t.elapsed().as_millis() as u64);
     }
-    let text = text::clean(&out.text, &cfg);
+    let text = std::mem::take(&mut out.text);
     let post = if a.flag("--post") { Some(postprocess::run(&cfg, &text)?) } else { None };
     let best = times.iter().copied().min().unwrap_or(0);
     let rtf = if best > 0 { audio_secs / (best as f64 / 1000.0) } else { 0.0 };
@@ -667,7 +667,7 @@ fn apply_side_effects(key: &str) {
 fn history_cmd(a: &Args) -> Result<i32, String> {
     let entries = history::entries();
     let starred = history::starred();
-    let pick = |i: usize| -> Result<&(String, String), String> {
+    let pick = |i: usize| -> Result<&history::Entry, String> {
         entries.get(i.wrapping_sub(1)).ok_or_else(|| format!("no entry {i}; `hasty history` lists them (1 = newest)"))
     };
     let index = |n: usize| -> Result<usize, String> {
@@ -681,46 +681,47 @@ fn history_cmd(a: &Args) -> Result<i32, String> {
                     .iter()
                     .take(n)
                     .enumerate()
-                    .map(|(i, (t, x))| {
-                        json!({"index": i + 1, "time": t, "text": x, "starred": starred.contains(t),
-                            "recording": history::recording(t).map(|p| p.display().to_string())})
+                    .map(|(i, e)| {
+                        json!({"index": i + 1, "time": e.time, "text": e.text, "starred": starred.contains(&e.time),
+                            "post_processed": e.post, "file": e.file,
+                            "recording": history::recording(&e.time).map(|p| p.display().to_string())})
                     })
                     .collect();
                 println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
             } else if entries.is_empty() {
                 println!("no transcripts yet");
             } else {
-                for (i, (t, x)) in entries.iter().take(n).enumerate() {
-                    let star = if starred.contains(t) { "★" } else { " " };
-                    println!("{:>3} {star} {t}  {}", i + 1, x.replace('\n', " ⏎ "));
+                for (i, e) in entries.iter().take(n).enumerate() {
+                    let star = if starred.contains(&e.time) { "★" } else { " " };
+                    let text = if e.text.is_empty() { "(not transcribed; try `hasty history retry`)".into() } else { e.text.replace('\n', " ⏎ ") };
+                    println!("{:>3} {star} {}  {text}", i + 1, e.time);
                 }
             }
         }
-        "show" | "get" => println!("{}", pick(index(2)?)?.1),
+        "show" | "get" => println!("{}", pick(index(2)?)?.text),
         "copy" => {
-            let (_, x) = pick(index(2)?)?;
+            let x = &pick(index(2)?)?.text;
             arboard::Clipboard::new().and_then(|mut c| c.set_text(x.clone())).map_err(|e| e.to_string())?;
             println!("copied");
         }
         "star" | "unstar" => {
-            let (t, _) = pick(index(2)?)?;
+            let t = &pick(index(2)?)?.time;
             history::set_starred(t, a.pos(1) == Some("star"));
         }
         "delete" | "rm" => {
-            let (t, _) = pick(index(2)?)?;
+            let t = &pick(index(2)?)?.time;
             history::delete(t);
             println!("deleted the entry from {t}");
         }
         "retry" => {
-            let (t, _) = pick(index(2)?)?;
-            let wav = history::recording(t).ok_or("that entry has no saved recording (history.keep_recordings)")?;
-            let text = history::transcribe_file(&wav)?;
-            history::set_text(t, &text);
+            let e = pick(index(2)?)?;
+            let text = history::retry(&Config::load()?, e)?;
+            history::set_text(&e.time, &text);
             println!("{text}");
         }
         "clear" => {
             if !a.flag("--yes") && !a.flag("-y") {
-                return Err("this deletes every transcript and recording; add --yes".into());
+                return Err("this deletes every transcript and recording except the starred ones; add --yes".into());
             }
             history::clear();
             println!("history cleared");
@@ -1019,7 +1020,7 @@ Run
   hasty start | quit | status [--json]
   hasty settings [page]          open the settings panel
                                  (general models advanced post history debug about welcome)
-  hasty diagnose [--secs <n>] [--json]   Handy's keyboard diagnostic: do key events reach hasty?
+  hasty diagnose [--secs <n>] [--json]   Windows: Handy's keyboard diagnostic, do key events reach hasty?
 
 Control the running hasty (Handy's flags)
   hasty --toggle-transcription   start or finish a recording (starts hasty if needed)

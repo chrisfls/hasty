@@ -6,8 +6,8 @@ description = "Push-to-talk local dictation with a tiny footprint. A Handy clone
 license = "MIT"
 
 [dependencies]
-cpal = "0.16"
-arboard = { version = "3", default-features = false }
+cpal = "0.18.2"
+arboard = { version = "3", default-features = false, features = ["image-data"] }
 serde = { version = "1", features = ["derive"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "display", "serde", "std"] }
 toml_edit = "0.23"
@@ -38,9 +38,9 @@ transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["vu
 # The tray icon, over the StatusNotifierItem D-Bus protocol: no GTK.
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 # Wayland clipboard too.
-arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
 # Already in the tree through cpal; used to quiet ALSA's stderr chatter.
-alsa-sys = "0.3"
+alsa-sys = "0.4"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.21", default-features = false }

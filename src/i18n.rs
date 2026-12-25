@@ -92,9 +92,14 @@ static STATE: RwLock<Option<State>> = RwLock::new(None);
 /// The UI language in use: `setting` ("auto" or a code) resolved against the
 /// system's language.
 pub fn resolve(setting: &str) -> String {
-    if setting != "auto" && CODES.contains(&setting) {
-        return setting.to_string();
+    if setting != "auto" {
+        // Also a full tag, such as "pt-BR".
+        return from_locale(setting);
     }
+    // An app started from Finder has no LANG.
+    #[cfg(target_os = "macos")]
+    return from_locale(&system_languages().remove(0));
+    #[cfg(not(target_os = "macos"))]
     from_locale(&system_locale())
 }
 

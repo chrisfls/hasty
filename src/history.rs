@@ -1,11 +1,24 @@
-//! Last N transcripts in <config dir>/history.txt, newest first, and
-//! optionally their recordings in <config dir>/recordings.
-//! One entry per line: "<local time>\t<text with \n and \\ escaped>".
+//! Transcripts in <config dir>/history.txt, newest first, and their
+//! recordings in <config dir>/recordings.
+//! One entry per line: "<local time>\t<escaped text>", then for some entries
+//! "\t<JSON>" saying it was post-processed or came from a file.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
 
 use crate::config::{Config, History};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Entry {
+    /// "YYYY-MM-DD HH:MM:SS", local; also names the entry.
+    pub time: String,
+    /// Empty when the transcription failed; the recording can be retried.
+    pub text: String,
+    /// Dictated with the post-processing shortcut, so a retry runs it again.
+    pub post: bool,
+    /// Name of the audio file it was transcribed from.
+    pub file: Option<String>,
+}
 
 fn path() -> PathBuf {
     Config::dir().join("history.txt")
@@ -22,7 +35,7 @@ pub fn recording(time: &str) -> Option<PathBuf> {
 }
 
 fn escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('\n', "\\n").replace('\r', "")
+    s.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t").replace('\r', "")
 }
 
 fn unescape(s: &str) -> String {
@@ -32,6 +45,7 @@ fn unescape(s: &str) -> String {
         if c == '\\' {
             match it.next() {
                 Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
                 Some(o) => out.push(o),
                 None => {}
             }
@@ -42,26 +56,80 @@ fn unescape(s: &str) -> String {
     out
 }
 
-pub fn entries() -> Vec<(String, String)> {
-    std::fs::read_to_string(path())
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.split_once('\t').map(|(t, x)| (t.to_string(), unescape(x))))
-        .collect()
+impl Entry {
+    fn parse(line: &str) -> Option<Entry> {
+        let (time, rest) = line.split_once('\t')?;
+        let (text, meta) = match rest.rsplit_once('\t') {
+            Some((x, m)) if m.starts_with('{') => match serde_json::from_str::<serde_json::Value>(m) {
+                Ok(v) => (x, v),
+                Err(_) => (rest, serde_json::Value::Null),
+            },
+            _ => (rest, serde_json::Value::Null),
+        };
+        Some(Entry {
+            time: time.to_string(),
+            text: unescape(text),
+            post: meta["post"].as_bool().unwrap_or(false),
+            file: meta["file"].as_str().map(String::from),
+        })
+    }
+
+    fn line(&self) -> String {
+        let mut meta = serde_json::Map::new();
+        if self.post {
+            meta.insert("post".into(), true.into());
+        }
+        if let Some(f) = &self.file {
+            meta.insert("file".into(), f.as_str().into());
+        }
+        let meta = if meta.is_empty() { String::new() } else { format!("\t{}", serde_json::Value::Object(meta)) };
+        format!("{}\t{}{meta}\n", self.time, escape(&self.text))
+    }
 }
 
-fn write(entries: &[(String, String)]) {
-    let s: String = entries.iter().map(|(t, x)| format!("{t}\t{}\n", escape(x))).collect();
-    let _ = std::fs::write(path(), s);
+fn read() -> std::io::Result<Vec<Entry>> {
+    match std::fs::read_to_string(path()) {
+        Ok(s) => Ok(s.lines().filter_map(Entry::parse).collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn entries() -> Vec<Entry> {
+    read().unwrap_or_default()
+}
+
+/// Applies `f` to the entries on disk. Leaves the file alone when it cannot
+/// be read, so a passing error never empties the history.
+fn edit(f: impl FnOnce(&mut Vec<Entry>)) {
+    let r = read().and_then(|mut e| {
+        f(&mut e);
+        std::fs::write(path(), e.iter().map(Entry::line).collect::<String>())
+    });
+    if let Err(e) = r {
+        crate::log!("cannot update the history: {e}");
+    }
 }
 
 /// Replaces the text of the entry stamped `time`.
 pub fn set_text(time: &str, text: &str) {
-    let mut e = entries();
-    if let Some(x) = e.iter_mut().find(|(t, _)| t == time) {
-        x.1 = text.to_string();
-        write(&e);
+    edit(|e| {
+        if let Some(x) = e.iter_mut().find(|x| x.time == time) {
+            x.text = text.to_string();
+        }
+    });
+}
+
+/// Transcribes the saved recording of `e` again, and post-processes it when
+/// the dictation was.
+pub fn retry(cfg: &Config, e: &Entry) -> Result<String, String> {
+    let wav = recording(&e.time).ok_or("that entry has no saved recording (history.keep_recordings)")?;
+    let text = transcribe_file(&wav)?;
+    if e.post && cfg.post_process.enabled {
+        // A provider that fails leaves the transcript, as after a dictation.
+        return Ok(crate::postprocess::run(cfg, &text).unwrap_or(text));
     }
+    Ok(text)
 }
 
 /// Transcribes a .wav with the current settings in a child `hasty transcribe`,
@@ -106,57 +174,107 @@ pub fn set_starred(time: &str, on: bool) {
 }
 
 pub fn delete(time: &str) {
-    let mut e = entries();
-    e.retain(|(t, _)| t != time);
-    write(&e);
+    edit(|e| e.retain(|x| x.time != time));
     set_starred(time, false);
+    remove_wav(time);
+}
+
+/// Deletes every entry except the starred ones.
+pub fn clear() {
+    let stars = starred();
+    edit(|e| {
+        e.retain(|x| {
+            let keep = stars.contains(&x.time);
+            if !keep {
+                remove_wav(&x.time);
+            }
+            keep
+        })
+    });
+}
+
+fn remove_wav(time: &str) {
     if let Some(f) = recording(time) {
         let _ = std::fs::remove_file(f);
     }
 }
 
-pub fn clear() {
-    write(&[]);
-    let _ = std::fs::remove_file(starred_path());
-    let _ = std::fs::remove_dir_all(recordings_dir());
-}
-
-pub fn push(h: &History, text: &str, pcm: &[f32]) {
-    if h.limit == 0 {
+/// Adds a dictation. An empty `text` is one whose transcription failed,
+/// which is worth an entry only when its recording is kept.
+pub fn push(h: &History, text: &str, pcm: &[f32], post: bool) {
+    let keep = h.keep_recordings != "never" && !pcm.is_empty();
+    if off(h) || (text.is_empty() && !keep) {
         return;
     }
     let time = crate::util::now_string();
-    let e = keep(time.clone(), text, entries(), h.limit, &starred());
-    write(&e);
-    if h.keep_recordings != "never" {
+    if keep {
         save_wav(&time, pcm);
     }
-    prune(h, &e);
+    add(h, Entry { time, text: text.to_string(), post, file: None });
 }
 
-/// Adds a transcript with no recording, such as one from a transcribed file.
-pub fn push_text(h: &History, text: &str) {
-    if h.limit == 0 {
-        return;
-    }
-    let e = keep(crate::util::now_string(), text, entries(), h.limit, &starred());
-    write(&e);
-    prune(h, &e);
+/// Adds the transcript of an audio file, which only you delete.
+pub fn push_file(h: &History, text: &str, name: &str) {
+    add(h, Entry { time: crate::util::now_string(), text: text.to_string(), post: false, file: Some(name.to_string()) });
 }
 
-/// The new entry first, then older ones up to `limit`; starred ones always stay.
-fn keep(time: String, text: &str, old: Vec<(String, String)>, limit: usize, starred: &std::collections::HashSet<String>) -> Vec<(String, String)> {
-    let mut e = vec![(time, text.to_string())];
-    let mut plain = 1;
-    for x in old {
-        if starred.contains(&x.0) {
-            e.push(x);
-        } else if plain < limit {
-            plain += 1;
-            e.push(x);
+fn off(h: &History) -> bool {
+    limit(h) == Some(0)
+}
+
+fn add(h: &History, new: Entry) {
+    let now = new.time.clone();
+    edit(|e| {
+        e.insert(0, new);
+        for x in prune(h, e, &starred(), &now) {
+            remove_wav(&x.time);
         }
-    }
-    e
+    });
+}
+
+/// How many dictations to keep: `history.limit`, except when recordings go
+/// by age or are kept forever, as in Handy.
+fn limit(h: &History) -> Option<usize> {
+    matches!(h.keep_recordings.as_str(), "never" | "preserve_limit").then_some(h.limit)
+}
+
+/// Takes out the entries past the limit or the retention period. Starred
+/// entries and transcribed files always stay.
+fn prune(h: &History, entries: &mut Vec<Entry>, stars: &HashSet<String>, now: &str) -> Vec<Entry> {
+    let max_age = match h.keep_recordings.as_str() {
+        "3d" => Some(3 * 86400),
+        "2w" => Some(14 * 86400),
+        "3m" => Some(90 * 86400),
+        _ => None,
+    };
+    let (limit, now) = (limit(h), seconds(now));
+    let mut plain = 0;
+    let (kept, gone) = std::mem::take(entries).into_iter().partition(|x| {
+        if stars.contains(&x.time) || x.file.is_some() {
+            return true;
+        }
+        plain += 1;
+        let old = match (max_age, now, seconds(&x.time)) {
+            (Some(a), Some(n), Some(t)) => n - t > a,
+            _ => false,
+        };
+        !old && limit.is_none_or(|l| plain <= l)
+    });
+    *entries = kept;
+    gone
+}
+
+/// "YYYY-MM-DD HH:MM:SS" as seconds, to compare two local times.
+fn seconds(t: &str) -> Option<i64> {
+    let n: Vec<i64> = t.split(['-', ' ', ':']).map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    let [y, m, d, hh, mm, ss] = n[..] else { return None };
+    // Days since 1970-01-01 (Howard Hinnant's days_from_civil).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    Some(days * 86400 + hh * 3600 + mm * 60 + ss)
 }
 
 fn save_wav(time: &str, pcm: &[f32]) {
@@ -176,43 +294,50 @@ fn save_wav(time: &str, pcm: &[f32]) {
     }
 }
 
-/// Deletes recordings past the retention period, or of entries no longer kept.
-fn prune(h: &History, kept: &[(String, String)]) {
-    let max_age = match h.keep_recordings.as_str() {
-        "3d" => Some(3 * 86400),
-        "2w" => Some(14 * 86400),
-        "3m" => Some(90 * 86400),
-        _ => None,
-    };
-    let wav = |t: &str| format!("{}.wav", t.replace([':', ' '], "-"));
-    let keep: Vec<String> = kept.iter().map(|(t, _)| wav(t)).collect();
-    let stars: Vec<String> = starred().iter().map(|t| wav(t)).collect();
-    for f in std::fs::read_dir(recordings_dir()).into_iter().flatten().flatten() {
-        let name = f.file_name().to_string_lossy().into_owned();
-        if stars.contains(&name) {
-            continue;
-        }
-        let old = max_age.is_some_and(|a| {
-            f.metadata()
-                .and_then(|m| m.modified())
-                .map(|m| SystemTime::now().duration_since(m).unwrap_or_default() > Duration::from_secs(a))
-                .unwrap_or(false)
-        });
-        let gone = h.keep_recordings == "never" || (max_age.is_none() && !keep.contains(&name));
-        if old || gone {
-            let _ = std::fs::remove_file(f.path());
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn entry(time: &str) -> Entry {
+        Entry { time: time.into(), text: "x".into(), ..Default::default() }
+    }
+
+    fn history(limit: usize, keep: &str) -> History {
+        History { limit, keep_recordings: keep.into() }
+    }
+
+    fn times(e: &[Entry]) -> Vec<&str> {
+        e.iter().map(|x| x.time.as_str()).collect()
+    }
+
     #[test]
-    fn starred_entries_survive_the_limit() {
-        let old: Vec<(String, String)> = (0..5).map(|i| (format!("t{i}"), format!("x{i}"))).collect();
+    fn starred_and_file_entries_survive_the_limit() {
+        let mut e: Vec<Entry> = (0..5).map(|i| entry(&format!("t{i}"))).collect();
+        e[1].file = Some("a.wav".into());
         let stars = ["t4".to_string()].into_iter().collect();
-        let e = super::keep("new".into(), "n", old, 3, &stars);
-        let times: Vec<&str> = e.iter().map(|(t, _)| t.as_str()).collect();
-        assert_eq!(times, ["new", "t0", "t1", "t4"]);
+        let gone = prune(&history(2, "preserve_limit"), &mut e, &stars, "");
+        assert_eq!(times(&e), ["t0", "t1", "t2", "t4"]);
+        assert_eq!(times(&gone), ["t3"]);
+    }
+
+    #[test]
+    fn age_and_forever_ignore_the_limit() {
+        let all = ["2026-03-01 10:00:00", "2026-02-27 10:00:00", "2026-02-26 09:59:59", "2025-01-01 00:00:00"];
+        let list = || all.iter().map(|t| entry(t)).collect::<Vec<_>>();
+        let mut e = list();
+        prune(&history(1, "3d"), &mut e, &HashSet::new(), all[0]);
+        assert_eq!(times(&e), all[..2]);
+        let mut e = list();
+        prune(&history(1, "forever"), &mut e, &HashSet::new(), all[0]);
+        assert_eq!(e.len(), 4);
+    }
+
+    #[test]
+    fn lines_round_trip() {
+        let e = Entry { time: "t".into(), text: "a\tb\n\\c {}".into(), post: true, file: Some("x \"y\".m4a".into()) };
+        assert_eq!(Entry::parse(e.line().trim_end_matches('\n')), Some(e));
+        // Written by 0.2.0, which kept tabs as they were.
+        assert_eq!(Entry::parse("t\ta\tb").unwrap().text, "a\tb");
+        assert_eq!(Entry::parse("t\thi"), Some(Entry { time: "t".into(), text: "hi".into(), ..Default::default() }));
     }
 }

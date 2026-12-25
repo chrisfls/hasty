@@ -556,7 +556,7 @@ impl App {
                     if (b.on_hover_text("Ctrl+Enter").clicked() || keys) && can { // no-tr
                         run = true;
                     }
-                    let last = self.history.last().map(|(_, t)| t.clone()).filter(|t| !t.trim().is_empty());
+                    let last = self.history.iter().find(|e| !e.text.trim().is_empty()).map(|e| e.text.clone());
                     let b = ui.add_enabled(last.is_some(), egui::Button::new(tr("Use last transcript")));
                     if b.clicked() {
                         self.test_input = last.unwrap_or_default();

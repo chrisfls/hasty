@@ -6,18 +6,25 @@ use std::sync::Once;
 use std::time::Instant;
 
 use transcribe_cpp::{
-    Backend, Feature, LangIdOptions, LangIdSession, Model, ModelOptions, RunOptions, Session, Stream, StreamOptions, VadSession,
+    Backend, CancelToken, Feature, LangIdOptions, LangIdSession, Model, ModelOptions, RunOptions, Session, Stream, StreamOptions, Task,
+    VadSession,
 };
 
 use crate::config::Config;
 use crate::langdetect::{self, Fallback, IdentifyError, ModelLanguages, Plan};
-use crate::{catalog, chinese, log};
+use crate::{catalog, chinese, log, text};
 
 pub const SAMPLE_RATE: usize = 16_000;
 /// Longest piece handed to a model that lacks long-form support.
 const MAX_CHUNK_SECS: usize = 28;
 /// earshot scores 16 ms frames.
 const EARSHOT_FRAME: usize = 256;
+
+/// Ends whatever the engine is running, from any thread; see worker::abort.
+pub fn cancel_token() -> &'static CancelToken {
+    static TOKEN: std::sync::OnceLock<CancelToken> = std::sync::OnceLock::new();
+    TOKEN.get_or_init(CancelToken::new)
+}
 
 static INIT: Once = Once::new();
 
@@ -39,9 +46,11 @@ pub struct Info {
     pub streaming: bool,
     pub translate: bool,
     pub long_form: bool,
+    /// Takes the custom words as a prompt.
+    pub vocabulary: bool,
 }
 
-/// A transcript and the language it was decoded in, when known.
+/// A cleaned transcript and the language that was spoken, when known.
 #[derive(Clone, Debug, Default)]
 pub struct Output {
     pub text: String,
@@ -118,6 +127,7 @@ impl Engine {
             streaming: caps.supports_streaming,
             translate: caps.supports_translate,
             long_form: model.supports(Feature::LongForm),
+            vocabulary: model.supports(Feature::Vocabulary),
         };
         log!(
             "loaded {} ({}) on {} in {} ms, long-form={}, streaming={}, languages={}",
@@ -129,7 +139,8 @@ impl Engine {
             info.streaming,
             info.languages.len()
         );
-        let session = model.session().map_err(|e| e.to_string())?;
+        let mut session = model.session().map_err(|e| e.to_string())?;
+        session.set_cancel_token(cancel_token());
         self.session = Some(session);
         self.info = Some(info);
         Ok(())
@@ -183,23 +194,11 @@ impl Engine {
         Some((vad.stream_feed(&pcm[..whole]).ok()?.probs, frame))
     }
 
-    /// The speech regions of `pcm` (sample ranges), padded, merged.
+    /// The speech regions of `pcm` (sample ranges), padded, merged. One loud
+    /// frame alone, such as a click, is no speech.
     fn speech_regions(&mut self, cfg: &Config, pcm: &[f32]) -> Option<Vec<(usize, usize)>> {
         let (probs, frame) = self.vad_probs(cfg, pcm)?;
-        let threshold = cfg.transcription.vad_threshold;
-        let pad = SAMPLE_RATE / 4; // 250 ms each side
-        let mut out: Vec<(usize, usize)> = Vec::new();
-        for (i, p) in probs.iter().enumerate() {
-            if *p < threshold {
-                continue;
-            }
-            let (s, e) = ((i * frame).saturating_sub(pad), ((i + 1) * frame + pad).min(pcm.len()));
-            match out.last_mut() {
-                Some(last) if s <= last.1 => last.1 = e,
-                _ => out.push((s, e)),
-            }
-        }
-        Some(out)
+        Some(regions(&probs, frame, cfg.transcription.vad_threshold, pcm.len()))
     }
 
     /// The language plan for the loaded model and the current settings.
@@ -214,7 +213,9 @@ impl Engine {
             init_backends();
             let model = Model::load_with(&path, &ModelOptions { backend: Backend::Cpu, ..Default::default() })
                 .map_err(|e| IdentifyError::Failed(format!("cannot load the detector: {e}")))?;
-            self.langid = Some(model.langid_session().map_err(|e| IdentifyError::Failed(e.to_string()))?);
+            let mut session = model.langid_session().map_err(|e| IdentifyError::Failed(e.to_string()))?;
+            session.set_cancel_token(cancel_token());
+            self.langid = Some(session);
         }
         let mut opts = LangIdOptions::default();
         opts.allowed = Some(allowed.to_vec());
@@ -245,43 +246,47 @@ impl Engine {
         let info = self.info.clone().unwrap_or_default();
         let plan = self.plan(cfg);
         let decision = if plan.detects() {
-            let window = cfg.transcription.language_detection_window_secs.max(1) as usize * SAMPLE_RATE;
-            let head: Vec<f32> = pieces.iter().flatten().take(window).copied().collect();
+            let window = cfg.transcription.language_detection_window_secs.clamp(2, 30) as usize * SAMPLE_RATE;
+            // The detector hears speech only, even when the model gets it all.
+            let speech = if regions.is_none() { self.speech_regions(cfg, pcm).map(|r| group(pcm, &r)) } else { None };
+            let head: Vec<f32> = speech.as_ref().unwrap_or(&pieces).iter().flatten().take(window).copied().collect();
             let speech = detector_path().is_some().then_some(&head[..]);
             plan.decide(speech, |s, a| self.identify(s, a))
         } else {
             plan.decide(None, |_, _| Err(IdentifyError::Missing))
         };
         let session = self.session.as_mut().unwrap();
+        let (task, target_language) = translation(cfg.transcription.translate_to_english, info.translate, decision.language.as_deref());
         let opts = RunOptions {
+            task,
             language: decision.language.clone(),
-            vocabulary: cfg.transcription.custom_words.clone(),
-            target_language: (cfg.transcription.translate_to_english && info.translate).then(|| "en".to_string()),
+            target_language: target_language.clone(),
+            vocabulary: vocabulary(cfg, &info),
             ..Default::default()
         };
         let whole = info.long_form || info.streaming || !cfg.transcription.chunk_long_audio;
         let mut text = String::new();
         let mut detected: Option<String> = None;
         for piece in pieces {
-            let parts: Vec<&[f32]> = if whole { vec![&piece[..]] } else { piece.chunks(MAX_CHUNK_SECS * SAMPLE_RATE).collect() };
+            let parts = if whole { vec![&piece[..]] } else { split_at_pauses(&piece, MAX_CHUNK_SECS * SAMPLE_RATE) };
             for p in parts {
                 let r = session.run(p, &opts).map_err(|e| e.to_string())?;
                 if detected.is_none() {
                     detected = r.language.clone();
                 }
-                let s = r.text.trim();
-                if !s.is_empty() {
-                    if !text.is_empty() {
-                        text.push(' ');
-                    }
-                    text.push_str(s);
+                if text::echoes_vocabulary(&r.text, &opts.vocabulary) {
+                    log!("dropped a transcript that only repeated the custom words");
+                } else {
+                    text::join(&mut text, &r.text);
                 }
             }
         }
         let language = decision.language.clone().or(detected);
-        let text = finish_text(cfg, &text, language.as_deref());
+        let written = target_language.as_deref().or(language.as_deref());
+        let text = finish_text(cfg, &text, written, &info);
         let millis = t.elapsed().as_millis();
-        log!("transcribed {audio_secs:.1}s audio in {millis} ms (language {})", language.as_deref().unwrap_or("?"));
+        let translated = target_language.map(|t| format!(", translated to {t}")).unwrap_or_default();
+        log!("transcribed {audio_secs:.1}s audio in {millis} ms (language {}{translated})", language.as_deref().unwrap_or("?"));
         self.last_used = Instant::now();
         Ok(Output { text, language, language_source: decision.source.as_str() })
     }
@@ -294,8 +299,9 @@ impl Engine {
     /// Runs `f` with a live stream on the loaded model. A stream's language
     /// is fixed before any audio, so a plan that would detect falls back,
     /// as in Handy.
-    pub fn with_stream<R>(&mut self, cfg: &Config, f: impl FnOnce(&mut Stream<'_>, Option<&str>) -> R) -> Result<R, String> {
+    pub fn with_stream<R>(&mut self, cfg: &Config, f: impl FnOnce(&mut Stream<'_>, Option<&str>, &Info) -> R) -> Result<R, String> {
         self.load(cfg)?;
+        let info = self.info.clone().unwrap_or_default();
         let language = match self.plan(cfg) {
             Plan::Fixed { language, .. } => Some(language),
             Plan::Native => None,
@@ -304,15 +310,26 @@ impl Engine {
         };
         let opts = RunOptions {
             language: language.clone(),
-            vocabulary: cfg.transcription.custom_words.clone(),
+            vocabulary: vocabulary(cfg, &info),
             ..Default::default()
         };
         let session = self.session.as_mut().ok_or("model not loaded")?;
         let mut stream = session.stream(&opts, &StreamOptions::default()).map_err(|e| e.to_string())?;
-        let r = f(&mut stream, language.as_deref());
+        let r = f(&mut stream, language.as_deref(), &info);
         drop(stream);
         self.last_used = Instant::now();
         Ok(r)
+    }
+}
+
+/// The task and target language of a run. The engine translates only under
+/// Task::Translate, and models reject English to English, so speech known to
+/// be English is transcribed.
+fn translation(to_english: bool, supported: bool, source: Option<&str>) -> (Task, Option<String>) {
+    if to_english && supported && source != Some("en") {
+        (Task::Translate, Some("en".to_string()))
+    } else {
+        (Task::Transcribe, None)
     }
 }
 
@@ -329,12 +346,66 @@ pub fn detector_path() -> Option<PathBuf> {
     catalog::detector().and_then(|e| e.path())
 }
 
-/// Script conversion for Chinese output.
-pub fn finish_text(cfg: &Config, text: &str, language: Option<&str>) -> String {
-    match cfg.transcription.chinese_script.as_str() {
+/// The custom words to prompt the model with: none when it ignores them.
+fn vocabulary(cfg: &Config, info: &Info) -> Vec<String> {
+    if info.vocabulary {
+        cfg.transcription.custom_words.clone()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The text to keep of a model's output, written in `language`.
+pub fn finish_text(cfg: &Config, text: &str, language: Option<&str>, info: &Info) -> String {
+    let only = match &info.languages[..] {
+        [one] => Some(one.as_str()),
+        _ => None,
+    };
+    let language = language.or(only);
+    let script = cfg.transcription.chinese_script.as_str();
+    let text = match script {
         "" | "as_transcribed" => text.to_string(),
         script => chinese::convert(text, script, language),
+    };
+    text::clean(&text, cfg, language, info.vocabulary)
+}
+
+/// Speech regions from per-frame speech probabilities: two frames in a row
+/// open one, and each reaches 450 ms past its speech on both sides.
+fn regions(probs: &[f32], frame: usize, threshold: f32, len: usize) -> Vec<(usize, usize)> {
+    let pad = SAMPLE_RATE * 45 / 100;
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    while i < probs.len() {
+        let run = probs[i..].iter().take_while(|p| **p >= threshold).count();
+        if run >= 2 {
+            let (s, e) = ((i * frame).saturating_sub(pad), ((i + run) * frame + pad).min(len));
+            match out.last_mut() {
+                Some(last) if s <= last.1 => last.1 = e,
+                _ => out.push((s, e)),
+            }
+        }
+        i += run.max(1);
     }
+    out
+}
+
+/// Cuts `pcm` into parts of at most `max` samples, each at the quietest
+/// moment of the part's last 8 seconds, so that no word is split.
+fn split_at_pauses(pcm: &[f32], max: usize) -> Vec<&[f32]> {
+    const WINDOW: usize = SAMPLE_RATE / 10;
+    let mut out = Vec::new();
+    let mut rest = pcm;
+    while rest.len() > max {
+        let from = max.saturating_sub(8 * SAMPLE_RATE);
+        let energy = |at: &usize| rest[*at..*at + WINDOW].iter().map(|s| (s * s) as f64).sum::<f64>();
+        let quietest = (from..=max - WINDOW).step_by(WINDOW / 2).min_by(|a, b| energy(a).total_cmp(&energy(b)));
+        let (part, next) = rest.split_at(quietest.map_or(max, |at| at + WINDOW / 2));
+        out.push(part);
+        rest = next;
+    }
+    out.push(rest);
+    out
 }
 
 /// Joins speech regions into pieces of at most MAX_CHUNK_SECS, cutting only
@@ -381,4 +452,43 @@ pub fn exe_dir() -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translates_only_other_languages_on_models_that_can() {
+        let to_english = (Task::Translate, Some("en".to_string()));
+        let as_spoken = (Task::Transcribe, None);
+        assert_eq!(translation(true, true, Some("pt")), to_english);
+        assert_eq!(translation(true, true, None), to_english);
+        assert_eq!(translation(true, true, Some("en")), as_spoken);
+        assert_eq!(translation(true, false, Some("pt")), as_spoken);
+        assert_eq!(translation(false, true, Some("pt")), as_spoken);
+    }
+
+    #[test]
+    fn a_single_loud_frame_is_not_speech() {
+        let frame = SAMPLE_RATE / 20;
+        let mut probs = vec![0.0; 100];
+        probs[10] = 0.9;
+        assert_eq!(regions(&probs, frame, 0.3, 100 * frame), []);
+        probs[50] = 0.9;
+        probs[51] = 0.9;
+        assert_eq!(regions(&probs, frame, 0.3, 100 * frame), [(41 * frame, 61 * frame)]);
+    }
+
+    #[test]
+    fn long_audio_is_cut_in_the_pause() {
+        let secs = |s: f32| (s * SAMPLE_RATE as f32) as usize;
+        let mut pcm = vec![0.5; secs(40.0)];
+        pcm[secs(24.0)..secs(24.5)].fill(0.0);
+        let parts = split_at_pauses(&pcm, secs(28.0));
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts.iter().map(|p| p.len()).sum::<usize>(), pcm.len());
+        assert!((secs(24.0)..=secs(24.5)).contains(&parts[0].len()));
+        assert_eq!(split_at_pauses(&pcm[..secs(20.0)], secs(28.0)).len(), 1);
+    }
 }

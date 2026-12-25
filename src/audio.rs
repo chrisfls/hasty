@@ -24,6 +24,8 @@ pub struct Mic {
     _stream: cpal::Stream,
     buf: Arc<Mutex<Vec<f32>>>,
     armed: Arc<AtomicBool>,
+    /// The stream died, such as when the device was unplugged.
+    failed: Arc<AtomicBool>,
     rate: u32,
     pub device: String,
     pub channel: u16,
@@ -35,19 +37,30 @@ pub struct Mic {
     headset: Mutex<Option<cpal::Stream>>,
 }
 
+/// The name the settings show and store.
+pub fn name_of(d: &cpal::Device) -> Option<String> {
+    d.description().ok().map(|n| n.name().to_string())
+}
+
 /// Input device names, for the settings panel.
 pub fn input_devices() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    return headset_macos::device_names(true);
+    #[cfg(not(target_os = "macos"))]
     cpal::default_host()
         .input_devices()
-        .map(|it| it.filter_map(|d| d.name().ok()).collect())
+        .map(|it| it.filter_map(|d| name_of(&d)).collect())
         .unwrap_or_default()
 }
 
 /// Output device names, for the cue device picker.
 pub fn output_devices() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    return headset_macos::device_names(false);
+    #[cfg(not(target_os = "macos"))]
     cpal::default_host()
         .output_devices()
-        .map(|it| it.filter_map(|d| d.name().ok()).collect())
+        .map(|it| it.filter_map(|d| name_of(&d)).collect())
         .unwrap_or_default()
 }
 
@@ -61,9 +74,10 @@ fn find_input(device_name: &str) -> Option<cpal::Device> {
     if device_name.is_empty() {
         return host.default_input_device();
     }
-    host.input_devices()
+    // The name first: supports_input opens the device.
+    host.devices()
         .ok()
-        .and_then(|mut it| it.find(|d| d.name().map(|n| n.contains(device_name)).unwrap_or(false)))
+        .and_then(|mut it| it.find(|d| name_of(d).is_some_and(|n| n.contains(device_name)) && d.supports_input()))
         .or_else(|| host.default_input_device())
 }
 
@@ -97,7 +111,7 @@ pub fn wanted_device(a: &crate::config::Audio) -> String {
 pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
     let device = find_input(device_name).ok_or("no microphone")?;
     let config = device.default_input_config().map_err(|e| e.to_string())?;
-    let rate = config.sample_rate().0;
+    let rate = config.sample_rate();
     let channels = config.channels() as usize;
     let only = match channel as usize {
         0 => None,
@@ -125,30 +139,42 @@ pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
             LEVEL.store(rms.to_bits(), Ordering::Relaxed);
         }
     };
-    let err = |e| crate::log!("audio stream error: {e}");
-    let cfg: cpal::StreamConfig = config.clone().into();
+    let failed = Arc::new(AtomicBool::new(false));
+    let dead = failed.clone();
+    let err = move |e: cpal::Error| {
+        // An overrun loses a few samples and the stream goes on, as it does
+        // without real-time priority. Anything else is logged once.
+        let ends = !matches!(e.kind(), cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied);
+        if ends && !dead.swap(true, Ordering::Relaxed) {
+            crate::log!("audio stream error: {e}");
+        }
+    };
     // Average all channels into mono.
-    let stream = match config.sample_format() {
-        cpal::SampleFormat::F32 => device.build_input_stream(
-            &cfg,
-            move |d: &[f32], _: &_| push(&mut d.chunks(channels).map(|f| mix(f, only, |s| s))),
-            err,
-            None,
-        ),
-        cpal::SampleFormat::I16 => device.build_input_stream(
-            &cfg,
-            move |d: &[i16], _: &_| {
-                push(&mut d.chunks(channels).map(|f| mix(f, only, |s| s as f32 / 32768.0)))
-            },
-            err,
-            None,
-        ),
-        f => return Err(format!("unsupported sample format {f:?}")),
+    macro_rules! build {
+        ($t:ty, $cfg:expr) => {{
+            let push = push.clone();
+            let data = move |d: &[$t], _: &_| push(&mut d.chunks(channels).map(|f| mix(f, only, cpal::Sample::to_float_sample)));
+            device.build_input_stream($cfg, data, err.clone(), None).map_err(|e| e.to_string())
+        }};
     }
-    .map_err(|e| e.to_string())?;
+    let build = |cfg: cpal::StreamConfig| match config.sample_format() {
+        cpal::SampleFormat::F32 => build!(f32, cfg),
+        cpal::SampleFormat::I32 => build!(i32, cfg),
+        cpal::SampleFormat::I24 => build!(cpal::I24, cfg),
+        cpal::SampleFormat::I16 => build!(i16, cfg),
+        f => Err(format!("unsupported sample format {f:?}")),
+    };
+    // cpal's default on ALSA is two short periods, which can overrun and lose
+    // words while the model loads. Dictation can wait 100 ms, on the devices
+    // that take it.
+    #[cfg(target_os = "linux")]
+    let stream = build(cpal::StreamConfig { buffer_size: cpal::BufferSize::Fixed(rate / 10), ..config.config() })
+        .or_else(|_| build(config.config()))?;
+    #[cfg(not(target_os = "linux"))]
+    let stream = build(config.config())?;
     stream.play().map_err(|e| e.to_string())?;
-    let name = device.name().unwrap_or_default();
-    Ok(Mic { _stream: stream, buf, armed, rate, device: device_name.to_string(), channel, name, headset: Mutex::new(None) })
+    let name = name_of(&device).unwrap_or_default();
+    Ok(Mic { _stream: stream, buf, armed, failed, rate, device: device_name.to_string(), channel, name, headset: Mutex::new(None) })
 }
 
 fn mix<T: Copy>(frame: &[T], only: Option<usize>, f: impl Fn(T) -> f32) -> f32 {
@@ -159,6 +185,10 @@ fn mix<T: Copy>(frame: &[T], only: Option<usize>, f: impl Fn(T) -> f32) -> f32 {
 }
 
 impl Mic {
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+
     pub fn arm(&self) {
         self.buf.lock().unwrap().clear();
         self.armed.store(true, Ordering::Relaxed);
@@ -214,9 +244,9 @@ impl Mic {
 #[cfg(target_os = "macos")]
 fn silent_output(name: &str) -> Result<cpal::Stream, String> {
     let device = cpal::default_host()
-        .output_devices()
+        .devices()
         .map_err(|e| e.to_string())?
-        .find(|d| d.name().is_ok_and(|n| n == name))
+        .find(|d| name_of(d).is_some_and(|n| n == name) && d.supports_output())
         .ok_or("the output device is gone")?;
     let config = device.default_output_config().map_err(|e| e.to_string())?;
     let format = config.sample_format();
@@ -228,7 +258,7 @@ fn silent_output(name: &str) -> Result<cpal::Stream, String> {
         return Err(format!("unsupported output sample format {format:?}"));
     }
     let stream = device
-        .build_output_stream_raw(&config.config(), format, |d: &mut cpal::Data, _: &_| d.bytes_mut().fill(0), |_| {}, None)
+        .build_output_stream_raw(config.config(), format, |d: &mut cpal::Data, _: &_| d.bytes_mut().fill(0), |_| {}, None)
         .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
     Ok(stream)

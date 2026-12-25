@@ -14,7 +14,7 @@ Idle: ~14 MB working set, ~2 MB private (Handy with WebView2: ~250 MB).
 The settings panel adds ~110 MB while open and nothing once closed.
 The model (~500 MB) loads when you start talking and leaves memory after 5 idle minutes.
 
-See [PARITY.md](PARITY.md) for every Handy setting and where hasty stands.
+See [PARITY.md](PARITY.md) for every Handy setting, and what works differently.
 
 ## Install
 
@@ -63,7 +63,7 @@ with the system. To uninstall, delete those two paths.
 
 - `Ctrl+Space`: tap to start and tap again to stop, or hold to talk.
 - `Ctrl+Shift+Space`: the same, then post-processes the text (when enabled).
-- `Escape` while recording: cancel.
+- `Escape` while recording, transcribing or post-processing: cancel.
 - Tray menu or `hasty settings`: the settings panel, in Handy's 29 languages, light or dark.
 - Settings live in `config.toml`, reloaded on save: `%APPDATA%\hasty` on Windows,
   `~/.config/hasty` on Linux, `~/Library/Application Support/hasty` on macOS.

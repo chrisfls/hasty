@@ -122,7 +122,7 @@ pub struct Feedback {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct History {
     pub limit: usize,
-    /// never | preserve_limit | 3d | 2w | 3m
+    /// never (none are saved) | forever | preserve_limit | 3d | 2w | 3m
     pub keep_recordings: String,
 }
 
@@ -369,6 +369,9 @@ pub fn home() -> PathBuf {
 }
 
 pub fn hf_hub() -> PathBuf {
+    if let Some(h) = std::env::var_os("HF_HOME").filter(|h| !h.is_empty()) {
+        return PathBuf::from(h).join("hub");
+    }
     home().join(".cache").join("huggingface").join("hub")
 }
 
@@ -401,6 +404,10 @@ pub fn available_models() -> Vec<String> {
             out.push(file);
         }
     }
+    // The language detector is a .gguf too, but no speech model.
+    if let Some(d) = crate::catalog::detector() {
+        out.retain(|m| m.rsplit('/').next() != Some(d.file.as_str()));
+    }
     out.sort();
     out.dedup();
     out
@@ -422,7 +429,7 @@ pub const CHOICES: &[(&str, &[&str])] = &[
     ("feedback.sound_theme", &["marimba", "pop", "custom"]),
     ("feedback.overlay_position", &["top", "bottom", "none"]),
     ("feedback.overlay_style", &["live", "minimal", "none"]),
-    ("history.keep_recordings", &["never", "preserve_limit", "3d", "2w", "3m"]),
+    ("history.keep_recordings", &["never", "forever", "preserve_limit", "3d", "2w", "3m"]),
     ("app.log_level", &["error", "info", "debug"]),
     ("app.theme", &["system", "light", "dark"]),
 ];

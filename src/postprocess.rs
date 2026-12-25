@@ -75,8 +75,7 @@ fn structured(p: &Provider, template: &str, transcript: &str, timeout: u64) -> R
     });
     let out = chat(p, "chat/completions", &body, timeout)?;
     let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| format!("bad response: {e}"))?;
-    let content = v["choices"][0]["message"]["content"].as_str().ok_or_else(|| format!("unexpected response: {out}"))?;
-    let content = clean(content);
+    let content = clean(&reply(&v)?);
     Ok(match serde_json::from_str::<serde_json::Value>(&content) {
         Ok(j) => j["transcription"].as_str().map(String::from).unwrap_or(content),
         Err(_) => content,
@@ -94,8 +93,23 @@ fn http(p: &Provider, prompt: &str, timeout: u64) -> Result<String, String> {
     };
     let out = chat(p, if anthropic { "messages" } else { "chat/completions" }, &body, timeout)?;
     let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| format!("bad response: {e}"))?;
-    let text = if anthropic { &v["content"][0]["text"] } else { &v["choices"][0]["message"]["content"] };
-    text.as_str().map(String::from).ok_or_else(|| format!("unexpected response: {out}"))
+    reply(&v)
+}
+
+/// The text of an OpenAI-compatible or Anthropic reply. Err when the model
+/// hit its length limit, since pasting it would lose the end of the text.
+fn reply(v: &serde_json::Value) -> Result<String, String> {
+    if v["choices"][0]["finish_reason"] == "length" || v["stop_reason"] == "max_tokens" {
+        return Err("the reply was cut off at the model's length limit".into());
+    }
+    let text = match v["content"].as_array() {
+        Some(blocks) => blocks.iter().filter_map(|b| b["text"].as_str()).collect(),
+        None => v["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_string(),
+    };
+    if text.is_empty() {
+        return Err(format!("unexpected response: {v}"));
+    }
+    Ok(text)
 }
 
 /// POSTs `body` to {base_url}/{path} with the provider's key; the reply body.
@@ -171,6 +185,10 @@ fn exec(argv: &[String], stdin: &str, transcript: &str, timeout: u64) -> Result<
     let status = loop {
         if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
             break s;
+        }
+        if crate::worker::aborted() {
+            let _ = child.kill();
+            return Err("cancelled".into());
         }
         if Instant::now() > deadline {
             let _ = child.kill();
@@ -262,7 +280,17 @@ pub fn resolve(name: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::hook_in;
+    use super::{hook_in, reply};
+
+    #[test]
+    fn replies() {
+        let v = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        assert_eq!(reply(&v(r#"{"content":[{"type":"text","text":"a "},{"type":"text","text":"b"}],"stop_reason":"end_turn"}"#)).unwrap(), "a b");
+        assert_eq!(reply(&v(r#"{"choices":[{"message":{"content":"hi"},"finish_reason":"stop"}]}"#)).unwrap(), "hi");
+        assert!(reply(&v(r#"{"choices":[{"message":{"content":"hal"},"finish_reason":"length"}]}"#)).is_err());
+        assert!(reply(&v(r#"{"content":[{"text":"hal"}],"stop_reason":"max_tokens"}"#)).is_err());
+        assert!(reply(&v(r#"{"error":"x"}"#)).is_err());
+    }
 
     #[test]
     fn transcription_hook() {

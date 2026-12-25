@@ -9,7 +9,7 @@ use crate::config::Config;
 use crate::engine::{self, Engine};
 use crate::hotkey::{Action, KeyEvent, RECORDING};
 use crate::overlay::{self, State};
-use crate::{history, log, mute, output, postprocess, sound, text};
+use crate::{history, log, mute, output, postprocess, sound};
 
 /// Set when hasty quits: the worker drops the model and the microphone and
 /// returns. Metal asserts at exit while a model is still loaded.
@@ -23,6 +23,20 @@ pub fn stop(tx: &std::sync::mpsc::Sender<Msg>) {
 
 fn stopping() -> bool {
     STOP.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Stops the work on the current take from any thread: a running
+/// transcription ends early, a post-processing command is killed, and
+/// nothing is pasted. While recording, the Cancel event does the rest.
+pub fn abort() {
+    engine::cancel_token().cancel();
+    if matches!(overlay::state(), State::Transcribing | State::PostProcessing | State::LoadingModel) {
+        overlay::set(State::Hidden);
+    }
+}
+
+pub fn aborted() -> bool {
+    engine::cancel_token().is_cancelled()
 }
 
 pub enum Msg {
@@ -111,6 +125,7 @@ pub fn run(mut cfg: Config, rx: Receiver<Msg>) {
             }
             Msg::Key(ev) => ev,
         };
+        crate::debug!("shortcut event: {ev:?}");
         match step(&cfg, &mut active, ev) {
             Step::Nothing => {}
             Step::Cancel => {
@@ -172,7 +187,7 @@ fn record_live(cfg: &mut Config, engine: &mut Engine, mic: &Option<Mic>, rx: &Re
     let live_text = overlay_on(cfg) && cfg.feedback.overlay_style == "live";
     let mut pending: Option<Config> = None;
     let current = cfg.clone();
-    let r = engine.with_stream(&current, |stream, language| {
+    let r = engine.with_stream(&current, |stream, language, info| {
         let mut pos = 0;
         let mut ok = true;
         let mut feed = |last: bool, ok: &mut bool| {
@@ -225,7 +240,8 @@ fn record_live(cfg: &mut Config, engine: &mut Engine, mic: &Option<Mic>, rx: &Re
                 ok = false;
             }
         }
-        Some(ok.then(|| engine::finish_text(&current, &stream.text().display(), language)))
+        // Nothing heard live: the whole take gets a second try, as in Handy.
+        Some(ok.then(|| engine::finish_text(&current, &stream.text().display(), language, info)).filter(|t| !t.is_empty()))
     });
     if let Some(c) = pending {
         reload(cfg, c, engine);
@@ -263,6 +279,13 @@ fn start(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>, action: Actio
         notice(cfg, "No Microphone Found");
         return None;
     };
+    engine::cancel_token().reset();
+    // Before the cue and its pause, so the first words are not lost.
+    m.arm();
+    if cfg.audio.airpods_mode {
+        m.hold_headset();
+    }
+    RECORDING.store(true, Ordering::Relaxed);
     if cfg.feedback.sounds {
         sound::start(&cfg.feedback, &cfg.audio.output_device);
     }
@@ -271,11 +294,6 @@ fn start(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>, action: Actio
         std::thread::sleep(Duration::from_millis(if cfg.feedback.sounds { 250 } else { 0 }));
         mute::mute();
     }
-    m.arm();
-    if cfg.audio.airpods_mode {
-        m.hold_headset();
-    }
-    RECORDING.store(true, Ordering::Relaxed);
     if overlay_on(cfg) {
         overlay::set(State::Recording);
     }
@@ -305,7 +323,7 @@ const KEEP_OPEN: Duration = Duration::from_secs(30);
 fn sync_mic(cfg: &Config, mic: &mut Option<Mic>, recording: bool) {
     let want = recording || cfg.audio.always_on || (cfg.audio.keep_open && mic.is_some());
     let device = audio::wanted_device(&cfg.audio);
-    if mic.as_ref().is_some_and(|m| m.device != device || m.channel != cfg.audio.channel) {
+    if mic.as_ref().is_some_and(|m| m.failed() || m.device != device || m.channel != cfg.audio.channel) {
         *mic = None;
     }
     if want && mic.is_none() {
@@ -318,8 +336,8 @@ fn sync_mic(cfg: &Config, mic: &mut Option<Mic>, recording: bool) {
     }
 }
 
+/// The microphone stopped: unmutes and plays the cue.
 fn stopped(cfg: &Config) {
-    RECORDING.store(false, Ordering::Relaxed);
     if cfg.audio.mute_while_recording {
         mute::restore();
     }
@@ -332,22 +350,38 @@ fn cancel(cfg: &Config, mic: &mut Option<Mic>) {
     if let Some(m) = mic.as_ref() {
         drop(m.take());
     }
+    RECORDING.store(false, Ordering::Relaxed);
     stopped(cfg);
     overlay::set(State::Hidden);
     sync_mic(cfg, mic, false);
     log!("recording cancelled");
 }
 
+/// Turns the take into pasted text. The cancel key works until it is done.
+fn finish(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>, a: Active, streamed: Option<String>) {
+    transcribe_and_paste(cfg, engine, mic, a, streamed);
+    RECORDING.store(false, Ordering::Relaxed);
+    if aborted() {
+        overlay::set(State::Hidden);
+        log!("transcription cancelled");
+    }
+    if cfg.unload_after_secs() == Some(0) {
+        engine.unload();
+    }
+}
+
 /// Transcribes the take (unless the stream already did), post-processes it
 /// when asked, and pastes it. Failures show Handy's notices.
-fn finish(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>, a: Active, streamed: Option<String>) {
+fn transcribe_and_paste(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>, a: Active, streamed: Option<String>) {
     if streamed.is_none() && cfg.audio.extra_buffer_ms > 0 {
         std::thread::sleep(Duration::from_millis(cfg.audio.extra_buffer_ms));
     }
     let pcm = mic.as_ref().map(|m| m.take()).unwrap_or_default();
     sync_mic(cfg, mic, false);
     stopped(cfg);
+    crate::debug!("take: {:.2}s, streamed: {}, post-process: {:?}", pcm.len() as f32 / engine::SAMPLE_RATE as f32, streamed.is_some(), a.action);
     let show = overlay_on(cfg);
+    let post = a.action == Action::PostProcess && cfg.post_process.enabled;
     let raw = match streamed {
         Some(t) => Ok(t),
         None => {
@@ -357,6 +391,7 @@ fn finish(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>, a: Active, s
             match engine.load(cfg) {
                 Err(e) => {
                     log!("{e}");
+                    history::push(&cfg.history, "", &pcm, post);
                     notice(cfg, "Failed to Load Model");
                     return;
                 }
@@ -369,10 +404,15 @@ fn finish(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>, a: Active, s
             }
         }
     };
+    if aborted() {
+        return;
+    }
     let mut out = match raw {
-        Ok(t) => text::clean(&t, cfg),
+        Ok(t) => t,
         Err(e) => {
             log!("transcription failed: {e}");
+            // Kept without text, so it can be retried from the history.
+            history::push(&cfg.history, "", &pcm, post);
             notice(cfg, "Transcription Failed");
             return;
         }
@@ -382,13 +422,10 @@ fn finish(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>, a: Active, s
         if !pcm.is_empty() && pcm.iter().all(|s| *s == 0.0) {
             notice(cfg, "Microphone Is Silent");
         }
-        if cfg.unload_after_secs() == Some(0) {
-            engine.unload();
-        }
         return;
     }
     let mut unprocessed = false;
-    if a.action == Action::PostProcess && cfg.post_process.enabled {
+    if post {
         if show {
             overlay::set(State::PostProcessing);
         }
@@ -396,9 +433,12 @@ fn finish(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>, a: Active, s
             Ok(t) => out = t,
             Err(_) => unprocessed = true,
         }
+        if aborted() {
+            return;
+        }
     }
     overlay::set(State::Hidden);
-    history::push(&cfg.history, &out, &pcm);
+    history::push(&cfg.history, &out, &pcm, post);
     let out = postprocess::hook(&out);
     match output::deliver(cfg, &out) {
         Err(e) if e == output::ELEVATED => notice(cfg, "Can't Paste into Admin Apps"),
@@ -408,9 +448,6 @@ fn finish(cfg: &Config, engine: &mut Engine, mic: &mut Option<Mic>, a: Active, s
         }
         Ok(()) if unprocessed => notice(cfg, "Pasted Without Post-Processing"),
         Ok(()) => {}
-    }
-    if cfg.unload_after_secs() == Some(0) {
-        engine.unload();
     }
 }
 

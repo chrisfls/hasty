@@ -116,7 +116,8 @@ pub fn sync_registered(recording: bool) {
     if recording {
         wanted.push((ID_CANCEL, b.cancel));
     }
-    for (id, c) in wanted {
+    // An empty or disabled shortcut has no key.
+    for (id, c) in wanted.into_iter().filter(|(_, c)| c.vk != 0) {
         let mut m = MOD_NOREPEAT;
         for (bit, flag) in [(CTRL, MOD_CONTROL), (SHIFT, MOD_SHIFT), (ALT, MOD_ALT), (WIN, MOD_WIN)] {
             if c.mods & bit != 0 {

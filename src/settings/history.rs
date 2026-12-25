@@ -68,7 +68,7 @@ impl App {
         if let (Some(r), Some((job, _))) = (result, self.job.take()) {
             match (job, r) {
                 (Job::File(p), Ok(text)) => {
-                    history::push_text(&self.cfg.history, &text);
+                    history::push_file(&self.cfg.history, &text, &file_name(&p));
                     self.queue.retain(|q| q.path != p);
                 }
                 (Job::File(p), Err(e)) => {
@@ -140,9 +140,10 @@ impl App {
             Some((Job::Entry(t), _)) => Some(t.clone()),
             _ => None,
         };
-        let entries: Vec<(String, String)> = self.history.iter().rev().cloned().collect();
+        let entries: Vec<history::Entry> = self.history.clone();
         let mut act: Option<(&str, String)> = None;
-        for (time, text) in &entries {
+        for entry in &entries {
+            let (time, text) = (&entry.time, &entry.text);
             let starred = self.starred.contains(time);
             let rec = history::recording(time);
             let busy = busy_entry.as_deref() == Some(time);
@@ -150,6 +151,9 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(friendly_time(time)).small().strong().color(ui::weak(ui)));
+                    if let Some(f) = &entry.file {
+                        ui.label(RichText::new(format!("🎵 {f}")).small().color(ui::weak(ui))); // no-tr
+                    }
                     ui.with_layout(ui::trail(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         if ui::icon_button(ui, "🗑", tr("Delete entry")).clicked() { // no-tr
@@ -211,8 +215,9 @@ impl App {
                 }
             }
             Some(("retry", t)) => {
-                if let Some(wav) = history::recording(&t) {
-                    self.job = Some((Job::Entry(t), spawn(move || history::transcribe_file(&wav))));
+                if let Some(e) = entries.into_iter().find(|e| e.time == t) {
+                    let cfg = self.cfg.clone();
+                    self.job = Some((Job::Entry(t), spawn(move || history::retry(&cfg, &e))));
                 }
             }
             _ => {}
