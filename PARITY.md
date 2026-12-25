@@ -19,7 +19,7 @@ A default that differs from Handy's is in [Differences](#differences), not in th
 | Spoken language | `transcription.language` | ✅ | The model's own languages, with Handy's "Auto" rules |
 | Translate to English | `transcription.translate_to_english` | ✅ | With models that translate; speech already in English is transcribed. Such models do not stream while translating |
 | Preferred languages | `transcription.spoken_languages` | ✅ | Drive model recommendations and auto-detect |
-| Limit auto-detect to my languages | `transcription.language_detection` | ✅ | Downloads Handy's language detector when the model needs it |
+| Limit auto-detect to my languages | `transcription.language_detection` | ✅ | Downloads Handy's language detector when the model needs it. When the detector is unsure, hasty asks the model too, so that short speech in another language doesn't come out translated into English; Handy takes the detector's guess |
 | Language detection window | `transcription.language_detection_window_secs` | ✅ | |
 | Chinese script (simplified / traditional) | `transcription.chinese_script` | ✅ | |
 | Start with the system | panel | ✅ | Registry Run key on Windows, XDG autostart entry on Linux, LaunchAgent on macOS |

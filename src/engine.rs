@@ -403,13 +403,28 @@ impl Engine {
             take.decision = Some(self.decide(cfg, pcm, &pieces, regions.is_none()));
         }
         let language = take.decision.as_ref().and_then(|d| d.language.clone());
+        let plan = self.plan(cfg);
         let session = self.session.as_mut().unwrap();
         let (task, target_language) = translation(cfg.transcription.translate_to_english, info.translate, language.as_deref());
         take.target = target_language.clone();
-        let opts = RunOptions { task, language, target_language, vocabulary: vocabulary(cfg, &info), ..Default::default() };
+        let mut opts = RunOptions { task, language, target_language, vocabulary: vocabulary(cfg, &info), ..Default::default() };
         for piece in pieces {
             for p in split_at_pauses(&piece, max) {
-                let r = session.run(p, &opts).map_err(run_error)?;
+                let guessed = take.decision.as_mut().filter(|d| d.guess && info.detects && opts.task == Task::Transcribe);
+                let r = match (guessed, &plan) {
+                    (Some(d), Plan::Detect { languages, .. }) => {
+                        // A guess: hear the language from the model too.
+                        let guess = opts.language.take().unwrap_or_default();
+                        let r = session.run(p, &opts).map_err(run_error)?;
+                        let language = langdetect::settle(&guess, r.language.as_deref(), languages);
+                        log!("language detection: {guess} was a guess, and the model hears {}; transcribing as {language}", r.language.as_deref().unwrap_or("none"));
+                        let heard = r.language.as_deref() == Some(&language);
+                        opts.language = Some(language);
+                        (d.language, d.guess) = (opts.language.clone(), false);
+                        if heard { r } else { session.run(p, &opts).map_err(run_error)? }
+                    }
+                    _ => session.run(p, &opts).map_err(run_error)?,
+                };
                 if take.detected.is_none() {
                     take.detected = r.language.clone();
                 }
