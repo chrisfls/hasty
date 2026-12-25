@@ -35,7 +35,7 @@ impl App {
         let Some(from) = self.handy.clone() else { return };
         ui::card(ui, "", |ui| {
             let mut go = false;
-            ui::row(ui, "Import from Handy", "Replaces the settings with Handy's and adds its prompts, API keys and history.", |ui| {
+            ui::row(ui, "Import from Handy", "", |ui| {
                 if self.handy_rx.is_some() {
                     ui.add(egui::Spinner::new());
                 } else {
@@ -52,7 +52,10 @@ impl App {
                 (self.handy_rx, self.handy_done) = (Some(rx), None);
             }
             match &self.handy_done {
-                None => ui::note(ui, "The old ones, with your prompts and API keys, are kept in config.toml.bak."),
+                None => {
+                    ui::note(ui, "Replaces the settings with Handy's and adds its prompts, API keys and history.");
+                    ui::note(ui, "The old ones, with your prompts and API keys, are kept in config.toml.bak.");
+                }
                 Some(Err(e)) => {
                     ui::wrapped(ui, RichText::new(e).small().color(ui::ink(ui, DANGER)), true);
                 }

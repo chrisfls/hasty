@@ -31,7 +31,7 @@ def norm(s):
 
 
 LIT = r'"((?:[^"\\]|\\.)*)"'
-CALL = re.compile(r'\b(?:(?:t|tf|tr|trf|notice)\(\s*|notice\([^")]*,\s*)' + LIT)
+CALL = re.compile(r'\b(?:(?:t|tf|tr|trf|notice)\(\s*|(?:notice|failed|failed_for_good)\([^")]*,\s*)' + LIT)
 
 
 def unquote(s):

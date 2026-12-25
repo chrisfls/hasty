@@ -186,8 +186,7 @@ impl App {
     /// The last dictation that went wrong, as Handy's chip and its card.
     fn notice_chip(&mut self, ui: &mut egui::Ui) {
         let Some(n) = self.notice.clone() else { return };
-        let (color, text) = if n.is_error() { (DANGER, "{{n}} error") } else { (WARNING, "{{n}} warning") };
-        let text = trf(text, &[("n", "1")]);
+        let (color, text) = if n.is_error() { (DANGER, trf("{{n}} error", &[("n", "1")])) } else { (WARNING, trf("{{n}} warning", &[("n", "1")])) };
         let font = egui::FontId::new(12.5, ui::medium());
         let galley = ui.painter().layout_no_wrap(text.clone(), font, ui::weak(ui));
         let (rect, chip) = ui.allocate_exact_size(vec2(galley.size().x + 20.0, 28.0), egui::Sense::click());
@@ -203,23 +202,20 @@ impl App {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_width(320.0);
-                ui.with_layout(ui::trail(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.allocate_ui_with_layout(vec2(320.0, 26.0), ui::trail(Align::Center), |ui| {
                     close = ui::icon_button(ui, icons::CLOSE, tr("Dismiss")).clicked();
-                    ui::column(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.spacing_mut().item_spacing.y = 4.0;
-                        ui.with_layout(ui::lead(Align::Center), |ui| {
-                            let (r, _) = ui.allocate_exact_size(vec2(14.0, 20.0), egui::Sense::hover());
-                            notice_mark(ui, r.center(), 7.0, color);
-                            ui.label(RichText::new(tr(&n.title)).medium());
-                        });
-                        for text in [&n.advice, &n.detail] {
-                            if !text.is_empty() {
-                                ui::wrapped(ui, RichText::new(crate::i18n::visual(text)).size(12.5).color(ui::weak(ui)), true);
-                            }
-                        }
+                    ui.allocate_ui_with_layout(ui.available_size(), ui::lead(Align::Center), |ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(14.0, 20.0), egui::Sense::hover());
+                        notice_mark(ui, r.center(), 7.0, color);
+                        ui.label(RichText::new(tr(&n.title)).medium());
                     });
                 });
+                for text in [&n.advice, &n.detail] {
+                    if !text.is_empty() {
+                        ui::wrapped(ui, RichText::new(crate::i18n::visual(text)).size(12.5).color(ui::weak(ui)), true);
+                    }
+                }
             });
         if close {
             self.notice = None;
