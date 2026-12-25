@@ -33,6 +33,7 @@ pub enum Command {
     /// release the global shortcuts so the combo reaches the panel.
     Suspend = 7,
     Resume = 8,
+    ToggleTranslate = 9,
 }
 
 impl Command {
@@ -46,6 +47,7 @@ impl Command {
             6 => Command::PanelClosed,
             7 => Command::Suspend,
             8 => Command::Resume,
+            9 => Command::ToggleTranslate,
             _ => return None,
         })
     }
@@ -55,6 +57,7 @@ impl Command {
         match self {
             Command::ToggleTranscription => "--toggle-transcription",
             Command::TogglePostProcess => "--toggle-post-process",
+            Command::ToggleTranslate => "--toggle-translate",
             Command::Cancel => "--cancel",
             Command::Settings => "settings",
             Command::Quit => "--quit",
@@ -75,10 +78,8 @@ pub fn dispatch(c: Command) {
     match c {
         Command::ToggleTranscription => send(Msg::Key(KeyEvent::Toggle(Action::Transcribe, Instant::now()))),
         Command::TogglePostProcess => send(Msg::Key(KeyEvent::Toggle(Action::PostProcess, Instant::now()))),
-        Command::Cancel => {
-            crate::worker::abort();
-            send(Msg::Key(KeyEvent::Cancel))
-        }
+        Command::ToggleTranslate => send(Msg::Key(KeyEvent::Toggle(Action::Translate, Instant::now()))),
+        Command::Cancel => send(Msg::Key(KeyEvent::Cancel)),
         Command::Settings => crate::util::launch_settings(),
         Command::Quit => crate::tray::quit(),
         Command::PanelClosed => crate::tray::panel_closed(),

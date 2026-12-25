@@ -22,7 +22,7 @@ pub fn level() -> f32 {
 /// An open microphone. While `armed`, samples accumulate in `buf`.
 pub struct Mic {
     _stream: cpal::Stream,
-    buf: Arc<Mutex<Vec<f32>>>,
+    buf: Arc<Mutex<Captured>>,
     armed: Arc<AtomicBool>,
     /// The stream died, such as when the device was unplugged.
     failed: Arc<AtomicBool>,
@@ -106,11 +106,40 @@ pub fn wanted_device(a: &crate::config::Audio) -> String {
     }
 }
 
+/// Why the microphone did not open.
+#[derive(Debug)]
+pub enum OpenError {
+    NoDevice,
+    /// The system keeps hasty from it.
+    Denied,
+    Other(String),
+}
+
+impl From<cpal::Error> for OpenError {
+    fn from(e: cpal::Error) -> Self {
+        match e.kind() {
+            cpal::ErrorKind::PermissionDenied => OpenError::Denied,
+            cpal::ErrorKind::DeviceNotAvailable => OpenError::NoDevice,
+            _ => OpenError::Other(e.to_string()),
+        }
+    }
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OpenError::NoDevice => f.write_str("no microphone"),
+            OpenError::Denied => f.write_str("access denied"),
+            OpenError::Other(e) => f.write_str(e),
+        }
+    }
+}
+
 /// Opens `device_name`; `channel` 0 averages every channel, n records
 /// channel n only.
-pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
-    let device = find_input(device_name).ok_or("no microphone")?;
-    let config = device.default_input_config().map_err(|e| e.to_string())?;
+pub fn open(device_name: &str, channel: u16) -> Result<Mic, OpenError> {
+    let device = find_input(device_name).ok_or(OpenError::NoDevice)?;
+    let config = device.default_input_config().map_err(OpenError::from)?;
     let rate = config.sample_rate();
     let channels = config.channels() as usize;
     let only = match channel as usize {
@@ -121,7 +150,7 @@ pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
             None
         }
     };
-    let buf = Arc::new(Mutex::new(Vec::<f32>::with_capacity(rate as usize * 30)));
+    let buf = Arc::new(Mutex::new(Captured { samples: Vec::with_capacity(rate as usize * 2), start: 0 }));
     let armed = Arc::new(AtomicBool::new(false));
 
     let sink = buf.clone();
@@ -131,9 +160,9 @@ pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
             return;
         }
         let mut b = sink.lock().unwrap();
-        let start = b.len();
-        b.extend(mono);
-        let new = &b[start..];
+        let start = b.samples.len();
+        b.samples.extend(mono);
+        let new = &b.samples[start..];
         if !new.is_empty() {
             let rms = (new.iter().map(|s| s * s).sum::<f32>() / new.len() as f32).sqrt();
             LEVEL.store(rms.to_bits(), Ordering::Relaxed);
@@ -154,7 +183,7 @@ pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
         ($t:ty, $cfg:expr) => {{
             let push = push.clone();
             let data = move |d: &[$t], _: &_| push(&mut d.chunks(channels).map(|f| mix(f, only, cpal::Sample::to_float_sample)));
-            device.build_input_stream($cfg, data, err.clone(), None).map_err(|e| e.to_string())
+            device.build_input_stream($cfg, data, err.clone(), None).map_err(OpenError::from)
         }};
     }
     let build = |cfg: cpal::StreamConfig| match config.sample_format() {
@@ -162,7 +191,7 @@ pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
         cpal::SampleFormat::I32 => build!(i32, cfg),
         cpal::SampleFormat::I24 => build!(cpal::I24, cfg),
         cpal::SampleFormat::I16 => build!(i16, cfg),
-        f => Err(format!("unsupported sample format {f:?}")),
+        f => Err(OpenError::Other(format!("unsupported sample format {f:?}"))),
     };
     // cpal's default on ALSA is two short periods, which can overrun and lose
     // words while the model loads. Dictation can wait 100 ms, on the devices
@@ -172,7 +201,7 @@ pub fn open(device_name: &str, channel: u16) -> Result<Mic, String> {
         .or_else(|_| build(config.config()))?;
     #[cfg(not(target_os = "linux"))]
     let stream = build(config.config())?;
-    stream.play().map_err(|e| e.to_string())?;
+    stream.play().map_err(OpenError::from)?;
     let name = name_of(&device).unwrap_or_default();
     Ok(Mic { _stream: stream, buf, armed, failed, rate, device: device_name.to_string(), channel, name, headset: Mutex::new(None) })
 }
@@ -196,13 +225,26 @@ impl Mic {
 
     /// 16 kHz samples `from..` of the take so far, and the new position.
     /// Leaves out the newest few input samples, whose filter window is not
-    /// complete yet, unless `last`. For live decoding while recording.
+    /// complete yet, unless `last`. Forgets the input that no later call
+    /// needs.
     pub fn since(&self, from: usize, last: bool) -> (Vec<f32>, usize) {
-        let b = self.buf.lock().unwrap();
-        let ratio = SAMPLE_RATE as f64 / self.rate as f64;
-        let usable = if last { b.len() } else { b.len().saturating_sub(MARGIN) };
-        let to = ((usable as f64 * ratio) as usize).max(from);
-        (resample_span(&b, self.rate as usize, SAMPLE_RATE, from, to), to)
+        let rate = self.rate as usize;
+        let ratio = SAMPLE_RATE as f64 / rate as f64;
+        // The audio callback waits for this lock, and loses sound when it
+        // waits long: only copy under it, and resample after.
+        let (window, start, to) = {
+            let mut b = self.buf.lock().unwrap();
+            let end = b.start + b.samples.len();
+            let usable = if last { end } else { end.saturating_sub(MARGIN) };
+            let to = ((usable as f64 * ratio) as usize).max(from);
+            let window = b.samples.clone();
+            let start = b.start;
+            let done = ((to as f64 / ratio) as usize).saturating_sub(MARGIN).clamp(start, end);
+            b.samples.drain(..done - start);
+            b.start = done;
+            (window, start, to)
+        };
+        (resample_span(&window, start, rate, SAMPLE_RATE, from, to), to)
     }
 
     /// AirPods mode: while recording from a Bluetooth headset, plays silence
@@ -228,15 +270,14 @@ impl Mic {
         }
     }
 
-    /// Stops collecting and returns 16 kHz mono PCM.
-    pub fn take(&self) -> Vec<f32> {
+    /// Stops collecting and drops the audio; `since` returns it before.
+    pub fn stop(&self) {
         self.armed.store(false, Ordering::Relaxed);
         if self.headset.lock().unwrap().take().is_some() {
             crate::log!("released the headset");
         }
         LEVEL.store(0, Ordering::Relaxed);
-        let pcm = std::mem::take(&mut *self.buf.lock().unwrap());
-        resample(&pcm, self.rate as usize, SAMPLE_RATE)
+        self.buf.lock().unwrap().clear();
     }
 }
 
@@ -264,8 +305,22 @@ fn silent_output(name: &str) -> Result<cpal::Stream, String> {
     Ok(stream)
 }
 
-/// Input samples a filter window reaches on each side, at most.
-const MARGIN: usize = 64;
+/// What the microphone heard in this take, from input sample `start` on.
+struct Captured {
+    samples: Vec<f32>,
+    start: usize,
+}
+
+impl Captured {
+    fn clear(&mut self) {
+        self.samples.clear();
+        self.start = 0;
+    }
+}
+
+/// Input samples a filter window reaches on each side, at most: 192 kHz needs
+/// 203.
+const MARGIN: usize = 256;
 
 /// Windowed-sinc resampler. Enough quality for speech, no dependency.
 pub fn resample(x: &[f32], from: usize, to: usize) -> Vec<f32> {
@@ -273,14 +328,15 @@ pub fn resample(x: &[f32], from: usize, to: usize) -> Vec<f32> {
         return x.to_vec();
     }
     let n_out = (x.len() as f64 * to as f64 / from as f64) as usize;
-    resample_span(x, from, to, 0, n_out)
+    resample_span(x, 0, from, to, 0, n_out)
 }
 
-/// Output samples `g0..g1` of `resample(x, from, to)`, so a growing buffer
-/// can be resampled piece by piece with no seams.
-fn resample_span(x: &[f32], from: usize, to: usize, g0: usize, g1: usize) -> Vec<f32> {
+/// Output samples `g0..g1` of `resample(x, from, to)`, given `x[start..]`, so
+/// a growing buffer can be resampled piece by piece with no seams.
+fn resample_span(x: &[f32], start: usize, from: usize, to: usize, g0: usize, g1: usize) -> Vec<f32> {
     if from == to {
-        return x[g0.min(x.len())..g1.min(x.len())].to_vec();
+        let at = |g: usize| g.saturating_sub(start).min(x.len());
+        return x[at(g0)..at(g1)].to_vec();
     }
     let ratio = to as f64 / from as f64;
     let cutoff = ratio.min(1.0) * 0.95;
@@ -292,14 +348,12 @@ fn resample_span(x: &[f32], from: usize, to: usize, g0: usize, g1: usize) -> Vec
         let c = center.floor() as i64;
         let (mut acc, mut norm) = (0.0f64, 0.0f64);
         for j in (c - width + 1)..=(c + width) {
-            if j < 0 || j as usize >= x.len() {
-                continue;
-            }
+            let Some(sample) = usize::try_from(j - start as i64).ok().and_then(|j| x.get(j)) else { continue };
             let t = (j as f64 - center) * cutoff;
             let sinc = if t.abs() < 1e-9 { 1.0 } else { (std::f64::consts::PI * t).sin() / (std::f64::consts::PI * t) };
             let w = 0.5 + 0.5 * (std::f64::consts::PI * t / half as f64).cos(); // Hann
             let k = if t.abs() >= half as f64 { 0.0 } else { sinc * w };
-            acc += x[j as usize] as f64 * k;
+            acc += *sample as f64 * k;
             norm += k;
         }
         out.push(if norm.abs() > 1e-9 { (acc / norm) as f32 } else { 0.0 });
@@ -313,10 +367,14 @@ mod tests {
 
     #[test]
     fn pieces_match_whole() {
-        let x: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin()).collect();
-        let whole = resample(&x, 48_000, 16_000);
-        let mut joined = resample_span(&x, 48_000, 16_000, 0, 700);
-        joined.extend(resample_span(&x, 48_000, 16_000, 700, whole.len()));
-        assert_eq!(whole, joined);
+        let x: Vec<f32> = (0..9600).map(|i| (i as f32 * 0.05).sin()).collect();
+        for rate in [16_000, 44_100, 48_000, 192_000] {
+            let whole = resample(&x, rate, 16_000);
+            let cut = whole.len() / 2;
+            let seen = (cut * rate / 16_000).saturating_sub(MARGIN);
+            let mut joined = resample_span(&x, 0, rate, 16_000, 0, cut);
+            joined.extend(resample_span(&x[seen..], seen, rate, 16_000, cut, whole.len()));
+            assert_eq!(whole, joined, "{rate} Hz");
+        }
     }
 }

@@ -36,6 +36,8 @@ pub enum KeyEvent {
     /// From the CLI: starts a latched recording, or finishes the running one.
     Toggle(Action, Instant),
     Cancel,
+    /// The microphone went away during a take.
+    Unplugged,
 }
 
 pub(crate) const CTRL: u8 = 1;
@@ -184,12 +186,20 @@ pub fn set_bindings(cfg: &Config) {
 }
 
 pub(crate) fn send(e: KeyEvent) {
-    if matches!(e, KeyEvent::Cancel) {
-        crate::worker::abort();
-    }
     if let Some(tx) = TX.get() {
         let _ = tx.lock().unwrap().send(e);
     }
+}
+
+/// Whether the shortcut of `action` holds a modifier down with its key.
+pub fn has_modifiers(action: Action) -> bool {
+    let b = BINDINGS.read().unwrap();
+    let c = match action {
+        Action::Transcribe => b.transcribe,
+        Action::PostProcess => b.post,
+        Action::Translate => b.translate,
+    };
+    c.mods != 0
 }
 
 /// Turns a combo typed in the settings panel into the config spelling.

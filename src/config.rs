@@ -1,11 +1,21 @@
 //! Settings live in <config dir>/hasty/config.toml. The settings panel and a
 //! text editor both edit that file; hasty reloads it when it changes.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_CONFIG: &str = include_str!("../assets/config.default.toml");
+/// The config of a new install. On Linux the app being pasted into asks
+/// hasty for the text when it handles the key, so putting the old clipboard
+/// back too soon pastes the old text; it gets half a second, as in Handy.
+pub fn default_config() -> Cow<'static, str> {
+    let text = include_str!("../assets/config.default.toml");
+    if cfg!(target_os = "linux") {
+        return text.replace("paste_delay_after_ms = 150", "paste_delay_after_ms = 500").into();
+    }
+    text.into()
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Config {
@@ -183,7 +193,7 @@ pub struct Provider {
 
 impl Default for Config {
     fn default() -> Self {
-        toml::from_str(DEFAULT_CONFIG).expect("default config parses")
+        toml::from_str(&default_config()).expect("default config parses")
     }
 }
 
@@ -204,7 +214,7 @@ fn merge(base: &mut toml::Table, user: toml::Table) {
 
 impl Config {
     fn parse(text: &str) -> Result<Config, String> {
-        let mut base: toml::Table = toml::from_str(DEFAULT_CONFIG).map_err(|e| e.to_string())?;
+        let mut base: toml::Table = toml::from_str(&default_config()).map_err(|e| e.to_string())?;
         let user: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
         merge(&mut base, user);
         toml::Value::Table(base).try_into().map_err(|e: toml::de::Error| e.to_string())
@@ -242,7 +252,7 @@ impl Config {
         let path = Self::path();
         if !path.exists() {
             let _ = std::fs::create_dir_all(Self::dir());
-            std::fs::write(&path, DEFAULT_CONFIG).map_err(|e| e.to_string())?;
+            std::fs::write(&path, &*default_config()).map_err(|e| e.to_string())?;
         }
         let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
         Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
@@ -296,7 +306,7 @@ impl Config {
     /// user's comments and layout everywhere else.
     pub fn save_over(&self, old: &Config) -> Result<(), String> {
         let path = Self::path();
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_CONFIG.to_string());
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|_| default_config().into_owned());
         let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
         let new = toml::Value::try_from(self).map_err(|e| e.to_string())?;
         let old = toml::Value::try_from(old).map_err(|e| e.to_string())?;

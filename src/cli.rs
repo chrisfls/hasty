@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
+use crate::remote::{Event, Remote};
 use crate::config::{self, Config, Prompt, Provider};
 use crate::{audio, catalog, decode, engine, history, ipc, postprocess, update, util};
 
@@ -95,6 +96,7 @@ impl Launch {
                 "--debug" => l.debug = true,
                 "--toggle-transcription" => l.command = Some(ipc::Command::ToggleTranscription),
                 "--toggle-post-process" => l.command = Some(ipc::Command::TogglePostProcess),
+                "--toggle-translate" => l.command = Some(ipc::Command::ToggleTranslate),
                 "--cancel" => l.command = Some(ipc::Command::Cancel),
                 _ => return None,
             }
@@ -193,6 +195,7 @@ fn dispatch(a: &Args) -> Result<i32, String> {
         "diagnose" | "keyboard-test" => diagnose(a),
         "toggle" => remote(ipc::Command::ToggleTranscription),
         "toggle-post-process" => remote(ipc::Command::TogglePostProcess),
+        "toggle-translate" => remote(ipc::Command::ToggleTranslate),
         "cancel" => remote(ipc::Command::Cancel),
         "quit" | "stop" => remote(ipc::Command::Quit),
         "start" => {
@@ -241,7 +244,7 @@ fn diagnose(a: &Args) -> Result<i32, String> {
 fn remote(c: ipc::Command) -> Result<i32, String> {
     if ipc::send(c) {
         Ok(0)
-    } else if c == ipc::Command::ToggleTranscription || c == ipc::Command::TogglePostProcess {
+    } else if matches!(c, ipc::Command::ToggleTranscription | ipc::Command::TogglePostProcess | ipc::Command::ToggleTranslate) {
         // As in Handy: start hasty, which then starts recording.
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         std::process::Command::new(exe).arg("--start-hidden").arg(c.flag()).spawn().map_err(|e| e.to_string())?;
@@ -288,21 +291,35 @@ fn transcribe(a: &Args, file: &Path, handy_format: bool) -> Result<i32, String> 
     }
     let pcm = decode::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
     let audio_secs = pcm.len() as f64 / engine::SAMPLE_RATE as f64;
-    let mut eng = engine::Engine::new();
-    let t = Instant::now();
-    eng.load(&cfg)?;
-    if a.flag("--translate") && !eng.info().is_some_and(|i| i.translate) {
-        return Err(format!("{} can't translate; `hasty models info <id>` says which models do", cfg.engine.model));
+    if !cfg.model_path().exists() {
+        return Err(format!("model not found: {} (download one with `hasty models download <id>`)", cfg.model_path().display()));
     }
-    let load_ms = t.elapsed().as_millis() as u64;
-    let backend = eng.info().map(|i| i.backend.clone()).unwrap_or_default();
     let runs = a.num("--repeat")?.unwrap_or(1).max(1);
+    let mut eng = Remote::new(cfg.model_path());
+    let (mut load_ms, mut backend) = (0, String::new());
     let mut times: Vec<u64> = Vec::new();
     let mut out = engine::Output::default();
-    for _ in 0..runs {
+    let cannot = std::cell::Cell::new(false);
+    for run in 0..runs {
         let t = Instant::now();
-        out = eng.run(&cfg, &pcm)?;
-        times.push(t.elapsed().as_millis() as u64);
+        let mut loaded = 0;
+        eng.begin(&cfg, false)?;
+        eng.feed(pcm.clone());
+        let r = eng.finish(&cfg, &pcm, &|| cannot.get(), &mut |e| {
+            if let Event::Loaded(i) = e {
+                cannot.set(a.flag("--translate") && !i.translate);
+                loaded = t.elapsed().as_millis() as u64;
+                backend = i.backend.clone();
+            }
+        });
+        if cannot.get() {
+            return Err(format!("{} can't translate; `hasty models info <id>` says which models do", cfg.engine.model));
+        }
+        out = r.map_err(|e| e.to_string())?;
+        times.push(t.elapsed().as_millis() as u64 - loaded);
+        if run == 0 {
+            load_ms = loaded;
+        }
     }
     let text = std::mem::take(&mut out.text);
     let post = if a.flag("--post") { Some(postprocess::run(&cfg, &text)?) } else { None };
@@ -644,7 +661,7 @@ fn config_cmd(a: &Args) -> Result<i32, String> {
                 let path = Config::path();
                 let backup = path.with_extension("toml.bak");
                 let _ = std::fs::copy(&path, &backup);
-                std::fs::write(&path, config::DEFAULT_CONFIG).map_err(|e| e.to_string())?;
+                std::fs::write(&path, &*config::default_config()).map_err(|e| e.to_string())?;
                 println!("config reset; the old one is at {}", backup.display());
             }
             Some(key) => {
@@ -1041,6 +1058,7 @@ Run
 Control the running hasty (Handy's flags)
   hasty --toggle-transcription   start or finish a recording (starts hasty if needed)
   hasty --toggle-post-process    the same, with post-processing
+  hasty --toggle-translate       the same, pasted in English
   hasty --cancel                 drop the current recording
 
 Transcribe files

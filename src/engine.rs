@@ -2,16 +2,19 @@
 //! streaming and transcription.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Once;
 use std::time::Instant;
 
 use transcribe_cpp::{
-    Backend, CancelToken, Feature, LangIdOptions, LangIdSession, Model, ModelOptions, RunOptions, Session, Stream, StreamOptions, Task,
+    Backend, BackendMask, CancelToken, Feature, LangIdOptions, LangIdSession, Model, ModelOptions, RunOptions, Session, Stream, StreamOptions, Task,
     VadSession,
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::config::Config;
-use crate::langdetect::{self, Fallback, IdentifyError, ModelLanguages, Plan};
+use crate::langdetect::{self, Decision, Fallback, IdentifyError, ModelLanguages, Plan};
 use crate::{catalog, chinese, log, text};
 
 pub const SAMPLE_RATE: usize = 16_000;
@@ -27,17 +30,29 @@ pub fn cancel_token() -> &'static CancelToken {
 }
 
 static INIT: Once = Once::new();
+static CPU_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// Keeps this process off the GPU, whose driver code runs as soon as its
+/// backend registers. Only counts before the first model loads.
+pub fn use_cpu_only() {
+    CPU_ONLY.store(true, Ordering::Relaxed);
+}
 
 fn init_backends() {
     INIT.call_once(|| {
-        if let Err(e) = transcribe_cpp::init_backends_default() {
+        let r = if CPU_ONLY.load(Ordering::Relaxed) {
+            transcribe_cpp::init_backends_with(None::<&Path>, BackendMask::CPU)
+        } else {
+            transcribe_cpp::init_backends_default()
+        };
+        if let Err(e) = r {
             log!("backend init failed: {e}");
         }
     });
 }
 
 /// What the loaded model can do.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Info {
     pub arch: String,
     pub backend: String,
@@ -50,13 +65,32 @@ pub struct Info {
     pub vocabulary: bool,
 }
 
+impl Info {
+    pub fn on_gpu(&self) -> bool {
+        let b = self.backend.to_lowercase();
+        !["cpu", "blas", "accelerate"].iter().any(|c| b.contains(c))
+    }
+}
+
 /// A cleaned transcript and the language that was spoken, when known.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Output {
     pub text: String,
     pub language: Option<String>,
     /// selected | model | detected | fallback
-    pub language_source: &'static str,
+    pub language_source: String,
+}
+
+/// A transcript in the making, fed one part of the audio at a time.
+#[derive(Default)]
+pub struct Take {
+    text: String,
+    decision: Option<Decision>,
+    detected: Option<String>,
+    target: Option<String>,
+    /// Samples fed so far.
+    samples: usize,
+    millis: u128,
 }
 
 pub struct Engine {
@@ -68,7 +102,6 @@ pub struct Engine {
     silero_frame: usize,
     earshot: Option<Box<earshot::Detector>>,
     langid: Option<LangIdSession>,
-    pub last_used: Instant,
 }
 
 impl Engine {
@@ -81,27 +114,11 @@ impl Engine {
             silero_frame: 512,
             earshot: None,
             langid: None,
-            last_used: Instant::now(),
         }
-    }
-
-    pub fn is_loaded(&self) -> bool {
-        self.session.is_some()
     }
 
     pub fn info(&self) -> Option<&Info> {
         self.info.as_ref()
-    }
-
-    /// Frees the model, VAD and detector; ggml returns the memory to the OS.
-    pub fn unload(&mut self) {
-        if self.session.take().is_some() {
-            log!("model unloaded");
-        }
-        self.info = None;
-        self.silero = None;
-        self.earshot = None;
-        self.langid = None;
     }
 
     /// Loads the model of `cfg`, in place of another one.
@@ -233,76 +250,81 @@ impl Engine {
     }
 
     /// Transcribes 16 kHz mono PCM. Empty text when nobody spoke.
-    pub fn transcribe(&mut self, cfg: &Config, pcm: &[f32]) -> Result<String, String> {
-        self.run(cfg, pcm).map(|o| o.text)
+    pub fn run(&mut self, cfg: &Config, pcm: &[f32]) -> Result<Output, String> {
+        let mut take = Take::default();
+        self.decode(cfg, &mut take, pcm)?;
+        Ok(self.finish(cfg, take))
     }
 
-    pub fn run(&mut self, cfg: &Config, pcm: &[f32]) -> Result<Output, String> {
-        self.last_used = Instant::now();
+    /// Adds `pcm`, the next part of a take, to its transcript. The first part
+    /// with speech picks the language of the whole take.
+    pub fn decode(&mut self, cfg: &Config, take: &mut Take, pcm: &[f32]) -> Result<(), String> {
         let t = Instant::now();
-        let audio_secs = pcm.len() as f32 / SAMPLE_RATE as f32;
+        take.samples += pcm.len();
         // Trim silence; skip the model entirely on no speech.
         let regions = if cfg.transcription.vad { self.speech_regions(cfg, pcm) } else { None };
         let pieces: Vec<Vec<f32>> = match &regions {
-            Some(r) if r.is_empty() => {
-                log!("no speech in {audio_secs:.1}s of audio");
-                return Ok(Output { language_source: "model", ..Default::default() });
-            }
+            Some(r) if r.is_empty() => return Ok(()),
             Some(r) => group(pcm, r),
             None => vec![pcm.to_vec()],
         };
         self.load(cfg)?;
         let info = self.info.clone().unwrap_or_default();
-        let plan = self.plan(cfg);
-        let decision = if plan.detects() {
-            let window = cfg.transcription.language_detection_window_secs.clamp(2, 30) as usize * SAMPLE_RATE;
-            // The detector hears speech only, even when the model gets it all.
-            let speech = if regions.is_none() { self.speech_regions(cfg, pcm).map(|r| group(pcm, &r)) } else { None };
-            let head: Vec<f32> = speech.as_ref().unwrap_or(&pieces).iter().flatten().take(window).copied().collect();
-            let speech = detector_path().is_some().then_some(&head[..]);
-            plan.decide(speech, |s, a| self.identify(s, a))
-        } else {
-            plan.decide(None, |_, _| Err(IdentifyError::Missing))
-        };
+        if take.decision.is_none() {
+            take.decision = Some(self.decide(cfg, pcm, &pieces, regions.is_none()));
+        }
+        let language = take.decision.as_ref().and_then(|d| d.language.clone());
         let session = self.session.as_mut().unwrap();
-        let (task, target_language) = translation(cfg.transcription.translate_to_english, info.translate, decision.language.as_deref());
-        let opts = RunOptions {
-            task,
-            language: decision.language.clone(),
-            target_language: target_language.clone(),
-            vocabulary: vocabulary(cfg, &info),
-            ..Default::default()
-        };
-        let whole = info.long_form || info.streaming || !cfg.transcription.chunk_long_audio;
-        let mut text = String::new();
-        let mut detected: Option<String> = None;
+        let (task, target_language) = translation(cfg.transcription.translate_to_english, info.translate, language.as_deref());
+        take.target = target_language.clone();
+        let opts = RunOptions { task, language, target_language, vocabulary: vocabulary(cfg, &info), ..Default::default() };
+        let whole = !chunks(cfg, &info);
         for piece in pieces {
             let parts = if whole { vec![&piece[..]] } else { split_at_pauses(&piece, MAX_CHUNK_SECS * SAMPLE_RATE) };
             for p in parts {
                 let r = session.run(p, &opts).map_err(|e| e.to_string())?;
-                if detected.is_none() {
-                    detected = r.language.clone();
+                if take.detected.is_none() {
+                    take.detected = r.language.clone();
                 }
                 if text::echoes_vocabulary(&r.text, &opts.vocabulary) {
                     log!("dropped a transcript that only repeated the custom words");
                 } else {
-                    text::join(&mut text, &r.text);
+                    text::join(&mut take.text, &r.text);
                 }
             }
         }
-        let language = decision.language.clone().or(detected);
-        let written = target_language.as_deref().or(language.as_deref());
-        let text = finish_text(cfg, &text, written, &info);
-        let millis = t.elapsed().as_millis();
-        let translated = target_language.map(|t| format!(", translated to {t}")).unwrap_or_default();
-        log!("transcribed {audio_secs:.1}s audio in {millis} ms (language {}{translated})", language.as_deref().unwrap_or("?"));
-        self.last_used = Instant::now();
-        Ok(Output { text, language, language_source: decision.source.as_str() })
+        take.millis += t.elapsed().as_millis();
+        Ok(())
     }
 
-    /// Whether the loaded model decodes live (it must be loaded).
-    pub fn streams(&self) -> bool {
-        self.info.as_ref().is_some_and(|i| i.streaming)
+    /// The language to transcribe a take in, from its first speech.
+    fn decide(&mut self, cfg: &Config, pcm: &[f32], pieces: &[Vec<f32>], untrimmed: bool) -> Decision {
+        let plan = self.plan(cfg);
+        if !plan.detects() {
+            return plan.decide(None, |_, _| Err(IdentifyError::Missing));
+        }
+        let window = cfg.transcription.language_detection_window_secs.clamp(2, 30) as usize * SAMPLE_RATE;
+        // The detector hears speech only, even when the model gets it all.
+        let speech = if untrimmed { self.speech_regions(cfg, pcm).map(|r| group(pcm, &r)) } else { None };
+        let head: Vec<f32> = speech.as_deref().unwrap_or(pieces).iter().flatten().take(window).copied().collect();
+        let speech = detector_path().is_some().then_some(&head[..]);
+        plan.decide(speech, |s, a| self.identify(s, a))
+    }
+
+    /// The cleaned transcript of a take whose parts were all decoded.
+    pub fn finish(&mut self, cfg: &Config, take: Take) -> Output {
+        let audio_secs = take.samples as f32 / SAMPLE_RATE as f32;
+        let Some(decision) = take.decision else {
+            log!("no speech in {audio_secs:.1}s of audio");
+            return Output { language_source: "model".into(), ..Default::default() };
+        };
+        let info = self.info.clone().unwrap_or_default();
+        let language = decision.language.clone().or(take.detected);
+        let written = take.target.as_deref().or(language.as_deref());
+        let text = finish_text(cfg, &take.text, written, &info);
+        let translated = take.target.as_ref().map(|t| format!(", translated to {t}")).unwrap_or_default();
+        log!("transcribed {audio_secs:.1}s audio in {} ms (language {}{translated})", take.millis, language.as_deref().unwrap_or("?"));
+        Output { text, language, language_source: decision.source.as_str().into() }
     }
 
     /// Runs `f` with a live stream on the loaded model. A stream's language
@@ -326,9 +348,14 @@ impl Engine {
         let mut stream = session.stream(&opts, &StreamOptions::default()).map_err(|e| e.to_string())?;
         let r = f(&mut stream, language.as_deref(), &info);
         drop(stream);
-        self.last_used = Instant::now();
         Ok(r)
     }
+}
+
+/// Whether long audio goes to this model in chunks, as models without
+/// long-form support lose accuracy on it.
+pub fn chunks(cfg: &Config, info: &Info) -> bool {
+    !info.long_form && !info.streaming && cfg.transcription.chunk_long_audio
 }
 
 /// The task and target language of a run. The engine translates only under
@@ -399,17 +426,30 @@ fn regions(probs: &[f32], frame: usize, threshold: f32, len: usize) -> Vec<(usiz
     out
 }
 
+/// Where to end the first chunk of `pcm`, once it holds enough audio to be
+/// sure: the same place a whole recording is cut at. None until then.
+pub fn first_cut(pcm: &[f32]) -> Option<usize> {
+    let max = MAX_CHUNK_SECS * SAMPLE_RATE;
+    (pcm.len() > max).then(|| quietest(pcm, max))
+}
+
+/// The middle of the quietest moment in the last 8 of the first `max`
+/// samples' worth of seconds.
+fn quietest(pcm: &[f32], max: usize) -> usize {
+    const WINDOW: usize = SAMPLE_RATE / 10;
+    let from = max.saturating_sub(8 * SAMPLE_RATE);
+    let energy = |at: &usize| pcm[*at..*at + WINDOW].iter().map(|s| (s * s) as f64).sum::<f64>();
+    let best = (from..=max - WINDOW).step_by(WINDOW / 2).min_by(|a, b| energy(a).total_cmp(&energy(b)));
+    best.map_or(max, |at| at + WINDOW / 2)
+}
+
 /// Cuts `pcm` into parts of at most `max` samples, each at the quietest
 /// moment of the part's last 8 seconds, so that no word is split.
 fn split_at_pauses(pcm: &[f32], max: usize) -> Vec<&[f32]> {
-    const WINDOW: usize = SAMPLE_RATE / 10;
     let mut out = Vec::new();
     let mut rest = pcm;
     while rest.len() > max {
-        let from = max.saturating_sub(8 * SAMPLE_RATE);
-        let energy = |at: &usize| rest[*at..*at + WINDOW].iter().map(|s| (s * s) as f64).sum::<f64>();
-        let quietest = (from..=max - WINDOW).step_by(WINDOW / 2).min_by(|a, b| energy(a).total_cmp(&energy(b)));
-        let (part, next) = rest.split_at(quietest.map_or(max, |at| at + WINDOW / 2));
+        let (part, next) = rest.split_at(quietest(rest, max));
         out.push(part);
         rest = next;
     }

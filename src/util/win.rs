@@ -95,3 +95,30 @@ pub fn open_microphone_settings() {
     crate::update::open_url("ms-settings:privacy-microphone");
 }
 
+
+/// The real stdout, for the engine's frames; from here on whatever native
+/// code prints goes to stderr. Native code writes through the C runtime's
+/// file 1, so that is the one to redirect.
+pub fn take_stdout() -> std::io::Result<std::fs::File> {
+    use std::os::windows::io::FromRawHandle;
+    unsafe {
+        let fd = libc::dup(1);
+        if fd < 0 || libc::dup2(2, 1) < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        match libc::get_osfhandle(fd) {
+            -1 => Err(std::io::Error::last_os_error()),
+            h => Ok(std::fs::File::from_raw_handle(h as _)),
+        }
+    }
+}
+
+pub fn ignore_signals() {}
+
+/// Ends the process at once, with no destructors.
+pub fn exit_now(code: i32) -> ! {
+    unsafe {
+        let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), code as u32);
+    }
+    std::process::abort()
+}

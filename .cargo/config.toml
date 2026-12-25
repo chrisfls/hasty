@@ -5,3 +5,9 @@
 # Linux and macOS build transcribe.cpp from source with cmake (see README).
 [target.x86_64-pc-windows-msvc.transcribe]
 rustc-link-lib = []
+
+# ggml otherwise tunes itself to the CPU it is built on, and the binary dies
+# with an illegal instruction on an older one. This asks for AVX2 on x86. Set
+# TRANSCRIBE_CMAKE_ARGS yourself, to -DGGML_NATIVE=ON say, to override it.
+[env]
+TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF"

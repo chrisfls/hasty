@@ -12,7 +12,8 @@ as its own process only while open, a `hasty` command line, and a TOML file.
 
 Idle: ~14 MB working set, ~2 MB private (Handy with WebView2: ~250 MB).
 The settings panel adds ~110 MB while open and nothing once closed.
-The model (~500 MB) loads when you start talking and leaves memory after 5 idle minutes.
+The model (~500 MB) loads when you start talking, in a process of its own, and leaves memory after 5 idle minutes.
+A crash or a hang in a graphics driver ends that process, not your dictation: hasty transcribes it again on the CPU.
 
 See [PARITY.md](PARITY.md) for every Handy setting, and what works differently.
 

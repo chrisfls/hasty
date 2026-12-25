@@ -31,6 +31,7 @@ ferrous-opencc = "0.2.3"
 # Vulkan SDK and no C++ build; the features below are then inert. Linux builds
 # it from source with Vulkan, macOS with Metal.
 [target.'cfg(windows)'.dependencies]
+libc = "0.2"
 transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["dynamic-backends", "vulkan"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
