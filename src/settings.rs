@@ -28,8 +28,9 @@ use crate::config::Config;
 use crate::{catalog, i18n, util};
 use footer::Check;
 use icons::Icon;
+pub use ui::short_model;
 #[cfg(unix)]
-pub use ui::{fonts, medium, short_model, system_fonts};
+pub use ui::{fonts, medium, system_fonts};
 use ui::{p, tr, trf, Weight, ACCENT, DANGER, GOOD, WARNING};
 
 pub const TITLE: &str = "hasty settings"; // no-tr

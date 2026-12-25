@@ -12,7 +12,24 @@ use windows::Win32::System::Threading::CreateMutexW;
 
 /// Local time as "YYYY-MM-DD HH:MM:SS".
 pub fn now_string() -> String {
-    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    written(unsafe { windows::Win32::System::SystemInformation::GetLocalTime() })
+}
+
+/// Seconds since 1970 as "YYYY-MM-DD HH:MM:SS", local.
+pub fn local_time(secs: i64) -> String {
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    // In 100 ns since 1601.
+    let n = (secs * 10_000_000 + 116_444_736_000_000_000) as u64;
+    let f = windows::Win32::Foundation::FILETIME { dwLowDateTime: n as u32, dwHighDateTime: (n >> 32) as u32 };
+    let (mut utc, mut local) = Default::default();
+    unsafe {
+        let _ = FileTimeToSystemTime(&f, &mut utc);
+        let _ = SystemTimeToTzSpecificLocalTime(None, &utc, &mut local);
+    }
+    written(local)
+}
+
+fn written(t: windows::Win32::Foundation::SYSTEMTIME) -> String {
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond

@@ -252,8 +252,8 @@ fn post_process(c: &mut Config, h: &Value) {
         let Some(id) = p["id"].as_str() else { continue };
         let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
         let (key, model) = (text(&h["post_process_api_keys"][id]), text(&h["post_process_models"][id]));
-        let used = id == chosen && pp.enabled;
-        if key.is_empty() && model.is_empty() && !used {
+        // Never set up, so it does nothing in Handy either.
+        if key.is_empty() && model.is_empty() && !(id == chosen && id == "apple_intelligence") {
             continue;
         }
         let name = PROVIDERS.iter().find(|x| x.0 == id).map_or_else(|| text(&p["label"]), |x| x.1.into());
@@ -309,7 +309,7 @@ fn dictation(row: &HashMap<String, String>, from: &Path) -> Option<(Entry, bool,
     let said = get("transcription_text").unwrap_or_default();
     let changed = get("post_processed_text").filter(|t| *t != said);
     let e = Entry {
-        time: get("local_time")?,
+        time: crate::util::local_time(get("timestamp")?.parse().ok()?),
         raw: changed.is_some().then(|| said.clone()),
         text: changed.unwrap_or(said),
         post: get("post_process_requested").as_deref() == Some("1"),
@@ -394,10 +394,9 @@ const ROW: c_int = 100;
 const DONE: c_int = 101;
 const READ_ONLY: c_int = 1;
 
-/// Handy's history, with the local time of each entry. Which columns there
-/// are depends on the version of Handy.
+/// Handy's history. Which columns there are depends on the version of Handy.
 fn rows(db: &Path) -> Result<Vec<HashMap<String, String>>, String> {
-    Sqlite::load()?.query(db, READ_ONLY, "SELECT *, strftime('%Y-%m-%d %H:%M:%S', timestamp, 'unixepoch', 'localtime') AS local_time FROM transcription_history")
+    Sqlite::load()?.query(db, READ_ONLY, "SELECT * FROM transcription_history")
 }
 
 #[cfg(test)]
@@ -477,6 +476,9 @@ mod tests {
         assert_eq!(*wav, Path::new("h").join("recordings").join("handy-1.wav"));
         assert!(e.time.starts_with("2026-12-1") && e.time.len() == 19, "{}", e.time);
         assert_eq!((got[1].0.text.as_str(), &got[1].0.raw, got[1].1), ("two", &None, false));
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let clock = crate::util::now_string();
+        assert!([now, now + 1].iter().any(|t| crate::util::local_time(*t) == clock));
         assert!(rows(Path::new("/nowhere.db")).is_err());
     }
 }
