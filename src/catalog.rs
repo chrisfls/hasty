@@ -16,7 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex, RwLock};
 
 use serde::Deserialize;
@@ -206,7 +206,7 @@ pub fn source() -> (&'static str, usize) {
 pub fn update() -> Result<bool, String> {
     let mut last = String::new();
     for url in UPDATE_URLS {
-        let out = crate::util::quiet_command("curl")
+        let out = crate::proxy::curl()
             .args(["-L", "-f", "-sS", "--max-time", "30", url])
             .stdin(Stdio::null())
             .output()
@@ -273,6 +273,13 @@ pub fn entries() -> Vec<Entry> {
     let rank = |e: &Entry| RANKING.iter().position(|r| *r == e.id).unwrap_or(RANKING.len());
     out.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     out
+}
+
+/// Speech models on disk that are not among `known`.
+pub fn own_models(known: &[Entry]) -> Vec<String> {
+    let mut all = crate::config::available_models();
+    all.retain(|m| !known.iter().any(|e| e.is_selected(m) || Path::new(m).file_name().is_some_and(|f| f.to_string_lossy() == e.file)));
+    all
 }
 
 /// The catalog entry of the configured model, if it is a catalog model.
@@ -777,6 +784,14 @@ impl Download {
                 if stopped() {
                     return;
                 }
+                if result.as_ref().is_err_and(|e| cannot_resume(e)) {
+                    crate::log!("{url} cannot go on from a part; starting over");
+                    let _ = std::fs::remove_file(&part);
+                    result = run_curl(url, &part, &child);
+                    if stopped() {
+                        return;
+                    }
+                }
                 if result.is_ok() {
                     *status.lock().unwrap() = Status::Verifying;
                     let sum = sha256_file(&part);
@@ -844,16 +859,17 @@ impl Download {
     }
 }
 
+/// Whether curl failed because the server takes no request for the rest of a
+/// file: "(33) … Cannot resume", "(36) … bad resume" or HTTP's 416.
+fn cannot_resume(error: &str) -> bool {
+    ["curl: (33)", "curl: (36)", "error: 416"].iter().any(|e| error.contains(e))
+}
+
 fn run_curl(url: &str, part: &PathBuf, slot: &Arc<Mutex<Option<Child>>>) -> Result<(), String> {
-    let mut cmd = Command::new("curl");
+    let mut cmd = crate::proxy::curl();
     // -C - resumes a partial file left by an earlier attempt.
     cmd.args(["-L", "-f", "-sS", "--retry", "2", "-C", "-"]).args(crate::util::CURL_STALLS).arg("-o").arg(part).arg(url);
     cmd.stdout(Stdio::null()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
     let c = cmd.spawn().map_err(|e| format!("cannot run curl: {e}"))?;
     *slot.lock().unwrap() = Some(c);
     // Wait without holding the lock, so cancel can kill it.

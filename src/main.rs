@@ -21,6 +21,7 @@ mod overlay;
 #[cfg(any(windows, target_os = "macos"))]
 mod paste_tx;
 mod postprocess;
+mod proxy;
 mod remote;
 mod secure_input;
 mod settings;
