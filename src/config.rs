@@ -9,10 +9,11 @@ use serde::{Deserialize, Serialize};
 /// The config of a new install. On Linux the app being pasted into asks
 /// hasty for the text when it handles the key, so putting the old clipboard
 /// back too soon pastes the old text; it gets half a second, as in Handy.
+/// Terminals there take Shift+Insert, and Ctrl+V does nothing in most.
 pub fn default_config() -> Cow<'static, str> {
     let text = include_str!("../assets/config.default.toml");
     if cfg!(target_os = "linux") {
-        return text.replace("paste_delay_after_ms = 150", "paste_delay_after_ms = 500").into();
+        return text.replace("paste_delay_after_ms = 150", "paste_delay_after_ms = 500").replace("paste_method = \"ctrl_v\"", "paste_method = \"shift_insert\"").into();
     }
     if crate::apple::OFFERED {
         return format!("{text}\n[[post_process.providers]]\nname = \"Apple Intelligence\"\nkind = \"apple\"   # on this Mac, with no key\n").into();

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::Mutex;
 
-use super::{dispatch, Command, ModelState, TX};
+use super::{dispatch, Command, TX};
 use crate::worker::Msg;
 
 fn socket_path() -> PathBuf {
@@ -39,6 +39,8 @@ pub fn listen(tx: Sender<Msg>) {
                         if s.read_exact(&mut b).is_ok() {
                             if b[0] == Command::ModelState as u8 {
                                 let _ = s.write_all(&[crate::remote::selected_state() as u8]);
+                            } else if b[0] == Command::TakenShortcuts as u8 {
+                                let _ = s.write_all(&[super::TAKEN | crate::hotkey::taken()]);
                             } else if b[0] == Command::SecureHolder as u8 {
                                 let _ = s.write_all(crate::secure_input::seen().unwrap_or_default().as_bytes());
                             } else if let Some(c) = Command::from(b[0] as usize) {
@@ -101,10 +103,9 @@ pub fn send(c: Command) -> bool {
     }
 }
 
-/// Asks the running instance where its model is. None when none runs, or it is
-/// too old to say.
-pub fn model_state() -> Option<ModelState> {
-    ModelState::from(*ask(Command::ModelState)?.first()? as usize)
+/// The running instance's answer to `c`, when it is a number.
+pub(super) fn answer(c: Command) -> Option<usize> {
+    ask(c)?.first().map(|b| *b as usize)
 }
 
 #[cfg(target_os = "macos")]

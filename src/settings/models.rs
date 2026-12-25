@@ -517,7 +517,11 @@ fn heads(ui: &mut egui::Ui, title: &str, langs: &[String], columns: bool, rescan
     let c = ui::weak(ui);
     if columns {
         let head = |r: egui::Rect, text: String, tip: String| {
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, text, FontId::new(10.5, ui::medium()), c);
+            // Smaller where a language's word is longer than the column.
+            let line = |size| ui.painter().layout_no_wrap(text.clone(), FontId::new(size, ui::medium()), c);
+            let g = line(10.5);
+            let g = if g.size().x > r.width() { line((10.5 * r.width() / g.size().x).max(6.5)) } else { g };
+            ui.painter().galley(r.center() - g.size() / 2.0, g, c);
             ui.interact(r, ui.scope_id().with(("head", &tip)), Sense::hover()).on_hover_text(tip);
         };
         cells.next(SLOT_W);
@@ -555,7 +559,7 @@ fn model_row(ui: &mut egui::Ui, m: &Model, st: &RowState) -> Option<Act> {
     if !ui.is_rect_visible(row) {
         return None;
     }
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, &name));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, spoken_row(m, st, &name)));
     let hovered = ui.rect_contains_pointer(row);
     if selected || st.confirm || (idle && (hovered || resp.has_focus())) {
         let fill = if selected { pl.stroke.gamma_multiply(0.6) } else { pl.stroke.gamma_multiply(0.35) };
@@ -649,31 +653,7 @@ fn model_row(ui: &mut egui::Ui, m: &Model, st: &RowState) -> Option<Act> {
 
     // The name and its tags over one line about the model.
     let rest = cells.rest().shrink2(vec2(4.0, 0.0));
-    let total = catalog::human_size(m.size());
-    let line = if st.confirm {
-        if selected {
-            trf("Delete {{name}}? hasty can’t transcribe until you pick another.", &[("name", &name)])
-        } else {
-            trf("Delete {{name}}? It frees {{size}}.", &[("name", &name), ("size", &total)])
-        }
-    } else if let Some((frac, checking, then_use, left)) = st.download {
-        let pct = format!("{:.0}", (frac * 100.0).floor());
-        let doing = match (checking, then_use) {
-            (true, _) => tr("Verifying..."),
-            (_, true) => trf("{{percent}}% of {{total}}, then switches", &[("percent", &pct), ("total", &total)]),
-            _ => trf("Downloading {{percent}}% of {{total}}", &[("percent", &pct), ("total", &total)]),
-        };
-        match left.filter(|_| !checking).map(|s| trf("{{time}} left", &[("time", &clock(s))])) {
-            Some(left) if ui::rtl() => format!("{left} · {doing}"), // no-tr
-            Some(left) => format!("{doing} · {left}"),              // no-tr
-            None => doing,
-        }
-    } else {
-        match m {
-            Model::Known(e) => tr(&e.description),
-            Model::Custom(_) => tr("Added from your models folder. Not graded."),
-        }
-    };
+    let line = row_line(m, st, &name);
     let across = |top: f32, h: f32| {
         let r = egui::Rect::from_min_size(egui::pos2(rest.left(), rest.top() + top), vec2(rest.width(), h));
         egui::UiBuilder::new().max_rect(r).layout(if ui::rtl() { egui::Layout::right_to_left(Align::Center) } else { egui::Layout::left_to_right(Align::Center) })
@@ -681,12 +661,7 @@ fn model_row(ui: &mut egui::Ui, m: &Model, st: &RowState) -> Option<Act> {
     ui.scope_builder(across(7.0, 20.0), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.add(egui::Label::new(RichText::new(&name).medium().color(pl.text.gamma_multiply(fade))).selectable(false).truncate());
-        if let Some(label) = st.role.filter(|_| !st.confirm).map(|r| match r {
-            "best" => "Recommended",
-            "fast" => "Faster",
-            "accurate" => "More accurate",
-            _ => "From all models",
-        }) {
+        if let Some(label) = role_name(st.role).filter(|_| !st.confirm) {
             ui::chip(ui, label, ACCENT);
         }
         match m {
@@ -711,6 +686,60 @@ fn model_row(ui: &mut egui::Ui, m: &Model, st: &RowState) -> Option<Act> {
         ui.add(egui::Label::new(RichText::new(line).size(12.5).color(color)).selectable(false).truncate());
     });
     act
+}
+
+/// The line under a model's name.
+fn row_line(m: &Model, st: &RowState, name: &str) -> String {
+    let total = catalog::human_size(m.size());
+    if st.confirm {
+        if m.selected(st.model) {
+            trf("Delete {{name}}? hasty can’t transcribe until you pick another.", &[("name", name)])
+        } else {
+            trf("Delete {{name}}? It frees {{size}}.", &[("name", name), ("size", &total)])
+        }
+    } else if let Some((frac, checking, then_use, left)) = st.download {
+        let pct = format!("{:.0}", (frac * 100.0).floor());
+        let doing = match (checking, then_use) {
+            (true, _) => tr("Verifying..."),
+            (_, true) => trf("{{percent}}% of {{total}}, then switches", &[("percent", &pct), ("total", &total)]),
+            _ => trf("Downloading {{percent}}% of {{total}}", &[("percent", &pct), ("total", &total)]),
+        };
+        match left.filter(|_| !checking).map(|s| trf("{{time}} left", &[("time", &clock(s))])) {
+            Some(left) if ui::rtl() => format!("{left} · {doing}"), // no-tr
+            Some(left) => format!("{doing} · {left}"),              // no-tr
+            None => doing,
+        }
+    } else {
+        match m {
+            Model::Known(e) => tr(&e.description),
+            Model::Custom(_) => tr("Added from your models folder. Not graded."),
+        }
+    }
+}
+
+/// A model's row in words, for a screen reader, which sees no columns.
+fn spoken_row(m: &Model, st: &RowState, name: &str) -> String {
+    let mut said = vec![name.to_string()];
+    said.extend(role_name(st.role).map(tr));
+    said.push(row_line(m, st, name));
+    if let Model::Known(e) = m {
+        said.extend(grades(e, st.langs).into_iter().map(|(l, g)| format!("{}: {g}", lang_label(&l)))); // no-tr
+        said.extend(e.wait_secs(st.cpu).map(|s| tr(SPEED_NAMES[catalog::speed_level(s)])));
+    }
+    said.push(catalog::human_size(m.size()));
+    if !m.installed() {
+        said.push(tr("Download and use"));
+    }
+    said.join(". ").replace("..", ".")
+}
+
+fn role_name(role: Option<&str>) -> Option<&'static str> {
+    role.map(|r| match r {
+        "best" => "Recommended",
+        "fast" => "Faster",
+        "accurate" => "More accurate",
+        _ => "From all models",
+    })
 }
 
 /// How much of a download is here, as a ring.

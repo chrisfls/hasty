@@ -29,7 +29,7 @@ use crate::{catalog, i18n, util};
 use footer::Check;
 use icons::Icon;
 #[cfg(unix)]
-pub use ui::{fonts, medium, system_fonts};
+pub use ui::{fonts, medium, short_model, system_fonts};
 use ui::{p, tr, trf, Weight, ACCENT, DANGER, GOOD, WARNING};
 
 pub const TITLE: &str = "hasty settings"; // no-tr
@@ -112,6 +112,11 @@ struct App {
     main_checked: Instant,
     /// Where the running hasty has the selected model, when it says.
     model_state: Option<crate::ipc::ModelState>,
+    /// The actions whose shortcut another app has, as the running hasty says.
+    taken: u8,
+    /// The last dictation that went wrong.
+    notice: Option<crate::notice::Notice>,
+    notice_mtime: Option<SystemTime>,
 
     // General
     mics: Vec<String>,
@@ -220,6 +225,9 @@ impl App {
             follow_main: crate::ipc::running(),
             main_checked: Instant::now(),
             model_state: crate::ipc::model_state(),
+            taken: crate::ipc::taken_shortcuts().unwrap_or(0),
+            notice: crate::notice::read(),
+            notice_mtime: mtime(&crate::notice::path()),
             mics: crate::audio::input_devices(),
             outputs: crate::audio::output_devices(),
             channels: HashMap::new(),
@@ -341,6 +349,11 @@ impl App {
                 }
             }
         }
+        let n = mtime(&crate::notice::path());
+        if n != self.notice_mtime {
+            self.notice_mtime = n;
+            self.notice = crate::notice::read();
+        }
         let h = mtime(&history_path());
         if h != self.history_mtime {
             self.history_mtime = h;
@@ -352,7 +365,7 @@ impl App {
     fn catalog(&mut self) -> &Vec<catalog::Entry> {
         if self.catalog.is_empty() {
             self.catalog = catalog::entries();
-            self.custom = custom_models(&self.catalog);
+            self.custom = catalog::own_models(&self.catalog);
         }
         &self.catalog
     }
@@ -402,6 +415,9 @@ impl App {
             }
             elsewhere = !b.contains_pointer() && ui.input(|i| i.pointer.primary_pressed());
         });
+        if !capturing && !start {
+            return self.shortcut_trouble(ui, field);
+        }
         if capturing && elsewhere {
             self.capturing = None;
             return;
@@ -436,12 +452,24 @@ impl App {
     }
 }
 
-/// Speech models on disk that are not in the catalog.
-fn custom_models(catalog: &[catalog::Entry]) -> Vec<String> {
-    crate::config::available_models()
-        .into_iter()
-        .filter(|m| !catalog.iter().any(|e| e.is_selected(m) || Path::new(m).file_name().is_some_and(|f| f.to_string_lossy() == e.file)))
-        .collect()
+impl App {
+    /// Why the shortcut of `field` does nothing, under its row.
+    fn shortcut_trouble(&self, ui: &mut egui::Ui, field: &str) {
+        use crate::hotkey::Action;
+        let h = &self.cfg.hotkeys;
+        let post = if self.cfg.post_process.enabled { h.transcribe_post_process.as_str() } else { "" };
+        let all = [("transcribe", h.transcribe.as_str(), Some(Action::Transcribe)), ("post", post, Some(Action::PostProcess)), ("translate", &h.transcribe_translate, Some(Action::Translate)), ("cancel", &h.cancel, None)];
+        let Some((_, keys, action)) = all.into_iter().find(|a| a.0 == field) else { return };
+        let why = if all.iter().any(|a| a.0 != field && crate::hotkey::same(a.1, keys)) {
+            "Another shortcut of hasty has the same keys, so only one of them works."
+        } else if action.is_some_and(|a| self.taken & 1 << a as u8 != 0) {
+            "Another app has this shortcut, so it does nothing here. Choose other keys."
+        } else {
+            return;
+        };
+        ui::wrapped(ui, RichText::new(tr(why)).small().color(ui::ink(ui, DANGER)), false);
+        ui.add_space(8.0);
+    }
 }
 
 // ----------------------------------------------------------------- window
@@ -638,6 +666,10 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             self.model_state = crate::ipc::model_state();
+            // While a field captures, no shortcut is registered.
+            if !self.hotkeys_off {
+                self.taken = crate::ipc::taken_shortcuts().unwrap_or(0);
+            }
         }
         if self.capturing.is_some() != self.hotkeys_off {
             self.hotkeys_off = self.capturing.is_some();
@@ -818,6 +850,7 @@ mod tests {
         app.cfg.feedback.sound_theme = "custom".into();
         app.no_permission = true;
         app.error = "Text.".into(); // no-tr
+        app.notice = Some(crate::notice::Notice { title: "No Model Selected".into(), ..Default::default() });
         app.cfg.transcription.spoken_languages = vec!["en".into(), "pt".into()];
         app.cfg.transcription.custom_words = vec!["Claude".into()]; // no-tr
         app.history = vec![crate::history::Entry { time: "2026-01-02 03:04:05".into(), text: "Text.".into(), ..Default::default() }]; // no-tr

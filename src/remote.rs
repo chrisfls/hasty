@@ -403,7 +403,7 @@ impl Tries {
 }
 
 /// The models with an engine, and whether each is in memory yet, for the
-/// settings panel.
+/// settings panel and the tray.
 static ENGINES: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
 /// The model dictations use.
 static SELECTED: Mutex<PathBuf> = Mutex::new(PathBuf::new());
@@ -419,6 +419,11 @@ pub fn selected_state() -> ModelState {
         Some((_, false)) => ModelState::Loading,
         Some((_, true)) => ModelState::Loaded,
     }
+}
+
+/// Whether there is a model to unload.
+pub fn any_loaded() -> bool {
+    ENGINES.lock().unwrap().iter().any(|e| e.1)
 }
 
 /// How long the engine may stay silent over `samples` of audio before it
@@ -454,10 +459,16 @@ impl Remote {
 
     /// Tells the settings panel where the model is.
     fn publish(&self) {
-        let mut all = ENGINES.lock().unwrap();
-        all.retain(|e| e.0 != self.model);
-        if self.proc.is_some() {
-            all.push((self.model.clone(), self.info.is_some()));
+        let before = any_loaded();
+        {
+            let mut all = ENGINES.lock().unwrap();
+            all.retain(|e| e.0 != self.model);
+            if self.proc.is_some() {
+                all.push((self.model.clone(), self.info.is_some()));
+            }
+        }
+        if any_loaded() != before {
+            crate::tray::post(crate::tray::Main::Tray);
         }
     }
 

@@ -15,8 +15,9 @@ use crate::config::Config;
 use crate::i18n::t;
 use crate::overlay::raster::Canvas;
 use crate::overlay::view::{Rgb, Shape};
+use crate::settings::short_model;
 use crate::worker::{self, Msg};
-use crate::{catalog, history, hotkey, i18n, ipc, log, overlay, update, util};
+use crate::{catalog, history, hotkey, i18n, ipc, log, notice, overlay, update, util};
 
 #[cfg(any(windows, target_os = "macos"))]
 mod muda_menu;
@@ -34,6 +35,8 @@ mod platform;
 pub enum Main {
     ConfigChanged,
     Busy,
+    /// Something else that the tray shows changed.
+    Tray,
     Menu(String),
     /// The settings panel captures a shortcut (true) or is done (false).
     Suspend(bool),
@@ -60,8 +63,9 @@ pub enum Doing {
     Nothing = 0,
     Recording = 1,
     Transcribing = 2,
-    /// Nothing, while macOS keeps some shortcuts from hasty.
-    Blocked = 3,
+    /// Nothing, while something waits for you: the last dictation failed, or
+    /// macOS keeps some shortcuts from hasty.
+    Trouble = 3,
 }
 
 fn doing() -> Doing {
@@ -74,6 +78,10 @@ fn doing() -> Doing {
 
 fn busy() -> bool {
     doing() != Doing::Nothing
+}
+
+fn recording() -> bool {
+    doing() == Doing::Recording
 }
 
 /// Called by the worker when a take starts, moves on or ends.
@@ -127,11 +135,11 @@ pub fn icon_rgba(doing: Doing) -> (Vec<u8>, u32) {
         ]
     };
     let mut shapes = match doing {
-        Doing::Nothing | Doing::Blocked => rest(),
+        Doing::Nothing | Doing::Trouble => rest(),
         Doing::Recording => vec![disc([0xe0, 0x30, 0x38]), bar(6.5, 5.0), bar(11.25, 11.0), bar(16.0, 18.0), bar(20.75, 11.0), bar(25.5, 5.0)],
         Doing::Transcribing => vec![disc([0x7c, 0x4d, 0xc4]), dot(8.5), dot(16.0), dot(23.5)],
     };
-    if doing == Doing::Blocked {
+    if doing == Doing::Trouble {
         const INK: Rgb = [0x20, 0x18, 0x00];
         shapes.extend([
             Shape::Disc { x: 24.5, y: 24.5, r: 7.5, c: [0xf5, 0xa6, 0x23] },
@@ -168,7 +176,7 @@ impl App {
         self.looked = std::time::Instant::now();
         self.secure.look();
         let hidden = self.secure.lasts() && hotkey::quiet_under_secure_input(&self.cfg) > 0;
-        hotkey::stand_in(hidden, busy());
+        hotkey::stand_in(hidden, recording());
         if hidden != self.blocked {
             self.blocked = hidden;
             if let (true, Some(name)) = (hidden, &self.secure.holder) {
@@ -190,7 +198,8 @@ impl App {
             return;
         }
         let (items, tip) = build_menu(&self.cfg, busy(), self.blocked);
-        let shown = if self.blocked && !busy() { Doing::Blocked } else { doing() };
+        let trouble = self.blocked || notice::title().is_some();
+        let shown = if trouble && !busy() { Doing::Trouble } else { doing() };
         if self.tray.is_none() {
             self.tray = platform::Tray::new(&items, &tip);
         }
@@ -209,13 +218,14 @@ impl App {
                     }
                     self.cfg = c;
                 }
-                hotkey::sync_registered(busy());
+                hotkey::sync_registered(recording());
             }
             Main::Busy => {
                 #[cfg(target_os = "macos")]
                 crate::output::mac::read_layout();
-                hotkey::sync_registered(busy());
+                hotkey::sync_registered(recording());
             }
+            Main::Tray => {}
             Main::Menu(id) => {
                 if id == "quit" {
                     return false;
@@ -249,6 +259,8 @@ pub fn run(cfg: Config, launch: Launch) {
     let (mtx, mrx) = mpsc::channel::<Main>();
     let _ = MAIN_TX.set(Mutex::new(mtx));
 
+    // Of the last hasty.
+    notice::clear();
     // Of a hasty that crashed; there is no other one now.
     history::settle();
     let (tx, rx) = mpsc::channel::<Msg>();
@@ -360,7 +372,7 @@ fn on_menu(id: &str, tx: &Sender<Msg>) -> bool {
         }
     };
     match id {
-        "settings" | "secure_input" => util::launch_settings(),
+        "settings" | "secure_input" | "notice" => util::launch_settings(),
         "copy_last" => {
             if let Some(text) = last_transcript() {
                 if let Ok(mut cb) = arboard::Clipboard::new() {
@@ -405,6 +417,10 @@ fn build_menu(cfg: &Config, busy: bool, blocked: bool) -> (Vec<Item>, String) {
     if blocked {
         head.extend([action("secure_input", &t("⚠ Shortcuts blocked by Secure Input"), true), Item::Separator]);
     }
+    // The panel's footer has the details.
+    if let Some(title) = notice::title() {
+        head.extend([action("notice", &t(&title), true), Item::Separator]);
+    }
     let copy_i = action("copy_last", &t("Copy Last Transcript"), last_transcript().is_some());
     let tail = |m: &mut Vec<Item>| {
         m.push(Item::Separator);
@@ -422,18 +438,23 @@ fn build_menu(cfg: &Config, busy: bool, blocked: bool) -> (Vec<Item>, String) {
 
     let entries = catalog::entries();
     let selected = entries.iter().find(|e| e.is_selected(&cfg.engine.model));
-    let model_label = selected.map(|e| e.name.clone()).unwrap_or_else(|| t("Model"));
+    // Your own models, from the models folder.
+    let own = catalog::own_models(&entries);
+    let file = |m: &str| m.rsplit(['/', '\\']).next().map(String::from);
+    let own_selected = own.iter().find(|m| selected.is_none() && file(m) == file(&cfg.engine.model));
+    let model_label = selected.map(|e| e.name.clone()).or(own_selected.map(|m| short_model(m))).unwrap_or_else(|| t("Model"));
     let models = entries
         .iter()
         .filter(|e| e.installed())
         .map(|e| check(format!("model:{}", e.config_value()), &e.name, true, e.is_selected(&cfg.engine.model)))
+        .chain(own.iter().map(|m| check(format!("model:{m}"), &short_model(m), true, own_selected == Some(m))))
         .collect();
     let mut m = head;
     m.extend([copy_i, Item::Separator, Item::Sub { label: model_label, items: models }]);
     if let Some(lang) = selected.and_then(|e| language_submenu(cfg, e)) {
         m.push(lang);
     }
-    m.push(action("unload", &t("Unload Model"), true));
+    m.push(action("unload", &t("Unload Model"), crate::remote::any_loaded()));
     if !cfg.post_process.providers.is_empty() {
         let mut pp = vec![check("pp:".into(), &t("Off"), true, !cfg.post_process.enabled)];
         for p in &cfg.post_process.providers {
@@ -511,7 +532,7 @@ mod tests {
     /// keep them in, as raw RGBA.
     #[test]
     fn icons_differ_by_state() {
-        let all = [Doing::Nothing, Doing::Recording, Doing::Transcribing, Doing::Blocked].map(icon_rgba);
+        let all = [Doing::Nothing, Doing::Recording, Doing::Transcribing, Doing::Trouble].map(icon_rgba);
         for (i, (px, n)) in all.iter().enumerate() {
             assert_eq!(px.len(), (n * n * 4) as usize);
             assert_eq!(px[3], 0, "clear corners");

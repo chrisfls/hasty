@@ -382,19 +382,25 @@ fn row_label() -> String {
     LABEL.with_borrow(|l| l.clone())
 }
 
-/// A small circled "i"; hovering it shows `text`.
+/// A small circled "i"; hovering it, or moving to it with Tab, shows `text`.
 pub fn info(ui: &mut egui::Ui, text: &str) {
     if text.is_empty() {
         return;
     }
-    let (rect, resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-    let c = if resp.hovered() { p(ui).link } else { weak(ui) };
+    let (rect, resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::focusable_noninteractive());
+    let c = if resp.hovered() || resp.has_focus() { p(ui).link } else { weak(ui) };
     paint_icon(ui, rect.center(), 14.0, icons::INFO, c);
+    focus_ring(ui, &resp, rect, 8.0);
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
-    resp.on_hover_ui(|ui| {
+    let show = |ui: &mut egui::Ui| {
         ui.set_max_width(320.0);
         wrapped(ui, text, false);
-    });
+    };
+    if resp.has_focus() {
+        resp.show_tooltip_ui(show);
+    } else {
+        resp.on_hover_ui(show);
+    }
 }
 
 const ROW_H: f32 = 45.0;
@@ -521,11 +527,55 @@ pub fn named(r: &egui::Response, shown: &str) {
     r.widget_info(|| WidgetInfo::labeled(Role::ComboBox, r.enabled(), &name));
 }
 
-/// Names a text or number box for a screen reader, `None` after its row.
+/// Names a text or number box for a screen reader, `None` after its row, and
+/// gives it the menu a right click opens.
 pub fn label(r: egui::Response, name: Option<String>) -> egui::Response {
+    text_menu(&r);
     let name = name.unwrap_or_else(row_label);
     r.ctx.accesskit_node_builder(r.id, |n| n.set_label(name));
     r
+}
+
+/// Cut, copy and paste on a right click in the text box `r`.
+fn text_menu(r: &egui::Response) {
+    use egui::text::{CCursor, CCursorRange};
+    use egui::ViewportCommand::{RequestCopy, RequestCut, RequestPaste};
+    // A box in a menu has none: it would close the menu it is in.
+    let Some(mut s) = egui::TextEdit::load_state(&r.ctx, r.id).filter(|_| r.layer_id.order < egui::Order::Foreground) else { return };
+    // To egui a right click is a click like any other, which drops what is
+    // selected. So the selection from before it comes back.
+    let kept = r.id.with("selection"); // no-tr
+    if r.ctx.input(|i| i.pointer.secondary_down()) {
+        if let Some(range) = r.ctx.data(|d| d.get_temp::<CCursorRange>(kept)) {
+            s.cursor.set_char_range(Some(range));
+            s.clone().store(&r.ctx, r.id);
+        }
+    } else {
+        let range = s.cursor.char_range().filter(|c| r.has_focus() && !c.is_empty());
+        r.ctx.data_mut(|d| match range {
+            Some(range) => drop(d.insert_temp(kept, range)),
+            None => d.remove::<CCursorRange>(kept),
+        });
+    }
+    r.context_menu(|ui| {
+        ui.set_min_width(120.0);
+        let some = s.cursor.char_range().is_some_and(|c| !c.is_empty());
+        for (name, on, command) in [("Cut", some, Some(RequestCut)), ("Copy", some, Some(RequestCopy)), ("Paste", true, Some(RequestPaste)), ("Select All", true, None)] {
+            if !ui.add_enabled(on, egui::Button::new(tr(name)).frame(false).min_size(vec2(120.0, 26.0))).clicked() {
+                continue;
+            }
+            // The menu took the focus.
+            r.request_focus();
+            match command {
+                Some(c) => ui.send_viewport_cmd(c),
+                None => {
+                    s.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(usize::MAX))));
+                    s.clone().store(ui.ctx(), r.id);
+                }
+            }
+            ui.close();
+        }
+    });
 }
 
 /// A drop-down of fixed options; labels are translated.

@@ -16,6 +16,7 @@ mod ipc;
 mod kbdiag;
 mod langdetect;
 mod mute;
+mod notice;
 mod output;
 mod overlay;
 #[cfg(any(windows, target_os = "macos"))]

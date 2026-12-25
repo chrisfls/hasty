@@ -115,8 +115,8 @@ struct Shared {
     label: String,
     advice: String,
     levels: [f32; BARS],
-    /// When the take began, and when the pill appeared.
-    began: Instant,
+    /// When the microphone was ready, and when the pill appeared.
+    began: Option<Instant>,
     shown: Instant,
 }
 
@@ -137,7 +137,7 @@ impl Pill {
             label: &s.label,
             advice: &s.advice,
             levels: &s.levels,
-            secs: s.began.elapsed().as_secs() as u32,
+            secs: s.began.map(|b| b.elapsed().as_secs() as u32),
             clock: s.shown.elapsed().as_secs_f32(),
             dark: match self.theme.as_str() {
                 "light" => false,
@@ -317,7 +317,7 @@ pub fn child_main() -> i32 {
         label: String::new(),
         advice: String::new(),
         levels: [0.0; BARS],
-        began: now,
+        began: None,
         shown: now,
     }));
     let opts = eframe::NativeOptions {
@@ -384,7 +384,11 @@ fn read(line: &str, s: &mut Shared) {
     }
     if s.state == State::Recording && was != State::Recording {
         s.levels = [0.0; BARS];
-        s.began = Instant::now().checked_sub(Duration::from_secs(v["secs"].as_u64().unwrap_or(0))).unwrap_or_else(Instant::now);
+        s.began = None;
+    }
+    let secs = v["secs"].as_u64();
+    if s.began.is_none() || secs.is_none() {
+        s.began = secs.map(|n| Instant::now().checked_sub(Duration::from_secs(n)).unwrap_or_else(Instant::now));
     }
     s.bottom = v["bottom"] == true;
     (s.text, s.label, s.advice) = (text("text"), text("label"), text("advice"));
