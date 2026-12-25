@@ -1,8 +1,8 @@
 #!/bin/sh
 # Builds hasty and packs the Linux or macOS release tarball into dist/:
 # hasty-v<version>-<os>-<arch>.tar.gz with bin/hasty and share/hasty/ (the
-# VAD model, and on Macs the Apple Intelligence program), to unpack into a
-# prefix such as ~/.local, plus its .sha256.
+# VAD model, on Linux the transcribe.cpp libraries, and on Macs the Apple
+# Intelligence program), to unpack into a prefix such as ~/.local, plus its .sha256.
 set -eu
 cd "$(dirname "$0")/.."
 command -v cargo >/dev/null || PATH="$HOME/.cargo/bin:$PATH"
@@ -24,6 +24,10 @@ rm -rf "$stage"
 mkdir -p "$stage/bin" "$stage/share/hasty"
 cp target/release/hasty "$stage/bin/"
 cp assets/silero-vad-v6.2-F32.gguf "$stage/share/hasty/"
+# Only on Linux.
+for lib in target/release/lib*.so*; do
+    [ ! -f "$lib" ] || cp "$lib" "$stage/share/hasty/"
+done
 # Only on Macs with Apple Silicon.
 if [ -f target/release/apple-intelligence ]; then cp target/release/apple-intelligence "$stage/share/hasty/"; fi
 tar -czf "dist/$name.tar.gz" -C "$stage" bin share

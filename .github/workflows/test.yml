@@ -47,6 +47,6 @@ jobs:
         run: |
           sudo modprobe uinput
           t=$(cargo test --no-run --message-format=json | jq -r 'select(.executable and .profile.test).executable' | tail -1)
-          sudo "$t" hears_the_keyboard --ignored
+          sudo env LD_LIBRARY_PATH="$PWD/target/debug" "$t" hears_the_keyboard --ignored
       - name: The binary starts
         run: cargo run -- version

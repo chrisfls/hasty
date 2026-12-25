@@ -39,13 +39,14 @@ libloading = "0.8"
 # Speech-to-text engine (ggml). On Windows it links the prebuilt DLLs in
 # vendor/transcribe (see build.rs and .cargo/config.toml), so no cmake, no
 # Vulkan SDK and no C++ build; the features below are then inert. Linux builds
-# it from source with Vulkan, macOS with Metal.
+# it from source with Vulkan, macOS with Metal. On Linux the CPU code is a
+# library per kind of CPU, picked at run time, so that one build runs on all.
 [target.'cfg(windows)'.dependencies]
 libc = "0.2"
 transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["dynamic-backends", "vulkan"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["vulkan"] }
+transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["dynamic-backends", "vulkan"] }
 # The tray icon, over the StatusNotifierItem D-Bus protocol: no GTK.
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 # Wayland clipboard too.
